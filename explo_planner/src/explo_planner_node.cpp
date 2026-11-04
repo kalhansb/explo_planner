@@ -7321,6 +7321,8 @@ gen34::ChaseGateVerdict ExploPlannerNode::oracleChaseGate(
   v.c_no_mm = gv.c_no_mm;
   v.c_re_mm = gv.c_re_mm;
   v.leg_mm = gv.leg_mm;
+  v.re_makespan_mm = gv.re_makespan_mm;
+  v.re_self_mm = gv.re_self_mm;
   v.unshared_cells = gv.unshared_cells;
   return v;
 }

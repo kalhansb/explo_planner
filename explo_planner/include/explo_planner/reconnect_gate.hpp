@@ -21,8 +21,14 @@
 ///   2. VALUE. Is it worth saying? Price the two futures and compare:
 ///        C_no = makespan of the plan I would run if we never reconnect, with
 ///               the missing peer masked to cells it already knows;
-///        C_re = the cost of my leg out to the peer, plus the makespan of the
-///               plan we would run together once reconnected.
+///        C_re = when the last robot would finish if I drive out to the peer
+///               and we then run the plan we would run together: the largest,
+///               over robots, of its own drive plus its own route in that plan.
+///               Only I drive the leg, so that is max(my leg + my route, every
+///               other robot's route), as M-TARE's CombineCommsRelayCost
+///               prices a relay (clean-slate B7). Adding the leg to the
+///               makespan instead would charge it even when my leg and route
+///               both finish before the slowest teammate does.
 ///      Dispatch iff C_re < C_no, STRICTLY. Equality is a no: paying a real
 ///      drive for a provably identical plan is a loss, and a `<=` here would
 ///      turn every degenerate case (nothing left to explore, both makespans
@@ -40,15 +46,16 @@
 /// and someone will read them:
 ///
 ///   * The leg is counted ONCE, from my current cell to the peer's last known
-///     cell. The post-meeting displacement is not modelled: the assume-comms
-///     makespan is solved from where both robots are NOW, not from where they
-///     would be after meeting. That UNDER-prices the manoeuvre, so the gate
-///     errs towards dispatching.
+///     cell, on my route only. The post-meeting displacement is not modelled:
+///     the assume-comms plan is solved from where both robots are NOW, not
+///     from where they would be after meeting. That UNDER-prices the
+///     manoeuvre, so the gate errs towards dispatching.
 ///   * In `rendezvous` mode the true leg is roughly half this (both robots
 ///     move), so the gate OVER-prices there and errs towards suppressing.
 ///   Neither is corrected, because a travel model accurate enough to matter
 ///   would need the manoeuvre chosen before the decision that chooses it.
-///   Both directions are recoverable from the logged `leg_mm`.
+///   Both directions are recoverable from the logged `leg_mm`, `re_self_mm`
+///   and `re_makespan_mm`.
 /// Moved comments: doc/explo_planner_code_notes.md
 
 #include <cstdint>
@@ -90,6 +97,10 @@ struct GateVerdict {
   long long c_no_mm = -1;
   long long c_re_mm = -1;
   long long leg_mm  = -1;
+  /// The assume-comms plan's makespan and my own route in it, so that
+  /// c_re_mm = max(re_self_mm + leg_mm, re_makespan_mm) can be re-derived.
+  long long re_makespan_mm = -1;
+  long long re_self_mm     = -1;
   /// The missing peer `leg_mm` was priced against: the nearest locatable one.
   /// -1 when no peer was priced. Gen 34 chases this peer (Q64(1)).
   int leg_peer_id = -1;

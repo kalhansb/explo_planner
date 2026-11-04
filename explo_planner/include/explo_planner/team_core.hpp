@@ -188,6 +188,7 @@ struct ChaseGateVerdict {
   int peer = -1;            ///< the peer the gate priced; -1 if none
   std::string refused;      ///< non-empty: the gate could not price (fails open)
   long long c_no_mm = -1, c_re_mm = -1, leg_mm = -1;
+  long long re_makespan_mm = -1, re_self_mm = -1;  ///< c_re's two sides (B7)
   int unshared_cells = 0;
 };
 

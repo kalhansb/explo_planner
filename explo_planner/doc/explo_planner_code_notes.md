@@ -4462,10 +4462,11 @@ ITSELF, so the caller's flag never reaches the C_no solve. That is the
 right design (the caller cannot accidentally price an unmasked future),
 but it means the mask has to be observed against the OTHER solve.
 
-So compare the two futures the gate actually builds. c_re_mm carries the
-leg; net it off and what remains is makespan(re_plan), solved over the same
-world and the same vehicles with the mask OFF. Against a backlog the peer
-holds no bit for, barring it must make the apart-makespan strictly larger.
+So compare the two futures the gate actually builds. re_makespan_mm is
+makespan(re_plan), solved over the same world and the same vehicles with
+the mask OFF (c_re_mm itself carries the leg on my route, B7). Against a
+backlog the peer holds no bit for, barring it must make the apart-makespan
+strictly larger.
 If these come out equal, no_cfg.comms_mask is not reaching the solver and
 the entire value half is arithmetic over two identical problems — the
 mutation this suite previously could not catch.

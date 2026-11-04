@@ -278,7 +278,48 @@ TEST(ValueGate, ConfigCommsMaskIsIgnored) {
   EXPECT_EQ(a.dispatch, b.dispatch);
   // And the two futures really are different futures — if the mask were a
   // no-op the gate would be comparing a plan against itself plus a drive.
-  EXPECT_NE(b.c_no_mm, b.c_re_mm - b.leg_mm);
+  EXPECT_NE(b.c_no_mm, b.re_makespan_mm);
+}
+
+/// B7 (clean-slate PLAN section 3): C_re is priced per robot, as M-TARE prices
+/// a relay. Three robots: me at cell 0, the missing peer next door at cell 1
+/// (a 10 m leg), and an in-comms teammate at cell 24 with the only work, cells
+/// 23 and 22, a 20 m route no one else can do faster. My leg and my (empty)
+/// route end before that route does, so the leg must not raise C_re: C_re is
+/// the 20 m makespan, where leg + makespan said 30 m.
+std::vector<AllocRobot> trio(int peer_cell) {
+  return {AllocRobot{0, 0, true, false}, AllocRobot{1, peer_cell, false, false},
+          AllocRobot{2, 24, true, false}};
+}
+
+CellWorld worldWorkByTheTeammate() {
+  CellWorld w = world5(0);
+  for (int id = 0; id < w.size(); ++id) w.commitSelf(id, CellStatus::COVERED);
+  for (int id : {22, 23}) w.commitSelf(id, CellStatus::EXPLORING);
+  return w;
+}
+
+TEST(ValueGate, AShortLegUnderALongerTeammateRouteDoesNotRaiseCre) {
+  const CellWorld w = worldWorkByTheTeammate();
+  const GateVerdict v = evaluateReconnectGate(w, trio(1), missing1(1, 1), alloc0());
+  ASSERT_EQ(v.refused, "");
+  ASSERT_EQ(v.leg_mm, 10000);
+  ASSERT_LT(v.re_self_mm + v.leg_mm, v.re_makespan_mm)
+      << "fixture must put my leg under the teammate's route; self "
+      << v.re_self_mm << " leg " << v.leg_mm << " makespan " << v.re_makespan_mm;
+  EXPECT_EQ(v.c_re_mm, v.re_makespan_mm);
+  EXPECT_LT(v.c_re_mm, v.leg_mm + v.re_makespan_mm);
+}
+
+/// The control, one lever moved: the peer at cell 4 makes the leg 40 m, longer
+/// than the teammate's 20 m route, so now the leg is the long pole and sets C_re.
+TEST(ValueGate, ALegThatIsTheLongPoleSetsCre) {
+  const CellWorld w = worldWorkByTheTeammate();
+  const GateVerdict v = evaluateReconnectGate(w, trio(4), missing1(1, 4), alloc0());
+  ASSERT_EQ(v.refused, "");
+  ASSERT_EQ(v.leg_mm, 40000);
+  ASSERT_GT(v.re_self_mm + v.leg_mm, v.re_makespan_mm);
+  EXPECT_EQ(v.c_re_mm, v.re_self_mm + v.leg_mm);
 }
 
 // ======================================================================
@@ -400,8 +441,8 @@ TEST(ProductionShape, DispatchIsReachableWhenThePeerIsOutOfComms) {
 
 TEST(ProductionShape, TheCommsMaskIsWhatMakesStayingApartExpensive) {
   // The gate sets in_comms false on every live missing peer itself, so the
-  // caller's flag cannot move C_no. Instead, masked c_no_mm must exceed c_re_mm
-  // minus leg_mm, the makespan with the priced peer back.
+  // caller's flag cannot move C_no. Instead, masked c_no_mm must exceed
+  // re_makespan_mm, the makespan with the priced peer back.
   // (notes: gate-comms-mask-mechanism)
   CellWorld w = world5(0);
   for (int id = 5; id <= 24; ++id) w.commitSelf(id, CellStatus::EXPLORING);
@@ -409,9 +450,9 @@ TEST(ProductionShape, TheCommsMaskIsWhatMakesStayingApartExpensive) {
       w, pair2Apart(0, 1), missing1(1, 1), alloc0());
   ASSERT_EQ(v.refused, "");
   ASSERT_GT(v.unshared_cells, 0) << "fixture shares nothing to bar";
-  EXPECT_GT(v.c_no_mm, v.c_re_mm - v.leg_mm)
+  EXPECT_GT(v.c_no_mm, v.re_makespan_mm)
       << "masked makespan " << v.c_no_mm << " vs unmasked "
-      << (v.c_re_mm - v.leg_mm);
+      << v.re_makespan_mm;
 }
 
 // ======================================================================
@@ -440,5 +481,5 @@ TEST(GateCrossPerspective, ConvergedWorldsPriceTheSameFutures) {
   ASSERT_EQ(from_a.refused, "");
   ASSERT_EQ(from_b.refused, "");
   // The assume-comms future is a property of the world, not of who is asking.
-  EXPECT_EQ(from_a.c_re_mm - from_a.leg_mm, from_b.c_re_mm - from_b.leg_mm);
+  EXPECT_EQ(from_a.re_makespan_mm, from_b.re_makespan_mm);
 }

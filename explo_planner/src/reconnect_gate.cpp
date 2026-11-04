@@ -174,7 +174,14 @@ GateVerdict evaluateReconnectGate(const CellWorld& world,
   // (notes: gate-unassigned-structurally-zero)
   v.unassigned = static_cast<int>(no_plan.unassigned.size());
   v.c_no_mm    = makespanMm(no_plan);
-  v.c_re_mm    = leg + makespanMm(re_plan);
+  // Per robot, as M-TARE prices a relay (B7): only I drive the leg, so it
+  // lengthens my route alone, and c_re is the later of mine-plus-leg and the
+  // slowest teammate's. costs_mm is index-aligned with `re`.
+  v.re_makespan_mm = makespanMm(re_plan);
+  v.re_self_mm = 0;
+  for (size_t i = 0; i < re.size() && i < re_plan.costs_mm.size(); ++i)
+    if (re[i].id == self_id) v.re_self_mm = re_plan.costs_mm[i];
+  v.c_re_mm = std::max(v.re_self_mm + leg, v.re_makespan_mm);
 
   // STRICT. See the header: `<=` would dispatch on every tie, and the largest
   // tie class is the degenerate one where there is nothing left to explore and

@@ -991,6 +991,8 @@ void TeamCore::updateChase() {
     emit("chase", {F::str("action", "declined"), F::integer("peer", target),
                    F::integer("c_no_mm", gv.c_no_mm), F::integer("c_re_mm", gv.c_re_mm),
                    F::integer("leg_mm", gv.leg_mm),
+                   F::integer("re_makespan_mm", gv.re_makespan_mm),
+                   F::integer("re_self_mm", gv.re_self_mm),
                    F::integer("unshared_cells", gv.unshared_cells)});
     return;
   }
@@ -1013,6 +1015,8 @@ void TeamCore::updateChase() {
                  F::boolean("failopen", failopen), F::str("refused", gv.refused),
                  F::integer("c_no_mm", gv.c_no_mm), F::integer("c_re_mm", gv.c_re_mm),
                  F::integer("leg_mm", gv.leg_mm),
+                 F::integer("re_makespan_mm", gv.re_makespan_mm),
+                 F::integer("re_self_mm", gv.re_self_mm),
                  F::num("silence_sec", now_ - r.rx_time)});
 }
 
