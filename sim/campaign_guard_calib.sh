@@ -783,6 +783,9 @@ reconnect_midrun_silence_sec=90
 team_world_hz=1.0
 meeting_interval_sec=300.0
 coverage_plan=none
+coverage_home_wait=1
+coverage_help=1
+chase_gate=value
 EOF
   echo "arm=$1"
 }
@@ -806,10 +809,11 @@ rg() {
   # RG_EXTRA, when set, is more manifest lines (keys the fixture lacks).
   [ -n "${RG_EXTRA:-}" ] && echo "$RG_EXTRA" >> "$_cell/run_manifest.txt"
   # RG_ENV, when set, is the campaign's one --env token (the full-map cases);
-  # RG_DC its --done-criterion (the cell_latch cases).
+  # RG_DC its --done-criterion (the cell_latch cases), RG_COMMS its --comms.
   _out=$(MIN_FREE_MB=999999999999 timeout 60 "$CS" --root "$_root" --tag rg \
            --duration 3000 --scenario flatforest_dense_2robot_lidar.yaml \
            ${RG_ENV:+--env "$RG_ENV"} ${RG_DC:+--done-criterion "$RG_DC"} \
+           ${RG_COMMS:+--comms "$RG_COMMS"} \
            --arms "$_arm" --seeds 1 2>&1)
   _rc=$?
   if echo "$_out" | grep -q "ABORT: rg_${_arm}_seed1 is complete but its manifest says"; then
@@ -995,6 +999,48 @@ rg "REFUSED(rc=2)" "a plan name without .yaml fails up front" "$RG_ARM"
 RG_ENV="PLANNER_MODE=2d_route COVERAGE_PLAN=$CS"
 rg "REFUSED(rc=2)" "an existing non-.yaml plan path fails up front" "$RG_ARM"
 unset RG_ENV
+# E5's switches and the chase check: absent is 1, 1 and value, every manifest
+# from before them.
+rg SKIP  "coverage_home_wait absent predates it: 1"           "$RG_ARM" coverage_home_wait "<none>"
+rg SKIP  "coverage_help absent predates it: 1"                "$RG_ARM" coverage_help "<none>"
+rg SKIP  "chase_gate absent predates it: value"               "$RG_ARM" chase_gate "<none>"
+rg ABORT "a no-wait cell under a default campaign"            "$RG_ARM" coverage_home_wait 0
+rg ABORT "a help-off cell under a default campaign"           "$RG_ARM" coverage_help 0
+rg ABORT "a PI cell under a pursuit campaign"                 pursuit chase_gate info
+RG_ENV="CHASE_GATE=info"
+rg SKIP  "a PI cell resumes a PI campaign"                    pursuit chase_gate info
+rg ABORT "a pursuit cell under a PI campaign"                 pursuit chase_gate value
+rg ABORT "an old cell (absent) under a PI campaign"           pursuit chase_gate "<none>"
+rg "REFUSED(rc=2)" "CHASE_GATE=info on another arm fails up front" "$RG_ARM"
+RG_ENV="CHASE_GATE=Info"
+rg "REFUSED(rc=2)" "a mis-cased CHASE_GATE fails up front"    pursuit
+RG_ENV="COVERAGE_HELP=0"
+rg "REFUSED(rc=2)" "COVERAGE_HELP=0 without a plan fails up front" "$RG_ARM"
+RG_ENV="PLANNER_MODE=2d_route COVERAGE_PLAN=plan_n2.yaml COVERAGE_HOME_WAIT=2"
+rg "REFUSED(rc=2)" "COVERAGE_HOME_WAIT=2 fails up front"      "$RG_ARM"
+unset RG_ENV
+# A switch-off cell resumes its own campaign. Inline: its coverage_plan line
+# changes too, and rg() replaces one line.
+for _sw in COVERAGE_HOME_WAIT:coverage_home_wait COVERAGE_HELP:coverage_help; do
+  cases=$((cases+1))
+  _root="$TMP/resume_sw_${_sw#*:}"; _cell="$_root/rg_${RG_ARM}_seed1"
+  mkdir -p "$_cell"
+  { rg_manifest "$RG_ARM" | sed "s/^coverage_plan=none$/coverage_plan=plan_n2.yaml/
+                                 s/^${_sw#*:}=1$/${_sw#*:}=0/"
+    echo "planner_mode=2d_route"; } > "$_cell/run_manifest.txt"
+  _out=$(MIN_FREE_MB=999999999999 timeout 60 "$CS" --root "$_root" --tag rg \
+           --duration 3000 --scenario flatforest_dense_2robot_lidar.yaml \
+           --env "PLANNER_MODE=2d_route COVERAGE_PLAN=plan_n2.yaml ${_sw%%:*}=0" \
+           --arms "$RG_ARM" --seeds 1 2>&1)
+  if echo "$_out" | grep -q "SKIP rg_${RG_ARM}_seed1 (already complete)"; then
+    echo "  PASS  a ${_sw#*:}=0 cell resumes a ${_sw%%:*}=0 campaign (SKIP)"
+  else
+    echo "  FAIL  a ${_sw#*:}=0 cell under a ${_sw%%:*}=0 campaign was not skipped"
+    echo "$_out" | grep -E "FATAL|ABORT|SKIP|free under" | sed 's/^/          | /'
+    fails=$((fails+1))
+  fi
+done
+unset _sw _root _cell _out
 # done_coverage_source: absent is scovox, every manifest from before it was
 # recorded.
 rg SKIP  "done_coverage_source absent predates it: scovox"    "$RG_ARM" done_coverage_source "<none>"
@@ -1049,6 +1095,19 @@ rg SKIP-DIRTY "a verdict token nothing emits is not read as CLEAN" "$RG_ARM" run
 # LAUNCHED), not SKIP-DIRTY: it is the only verdict this driver remedies
 # automatically. (notes: guardcal-invalid-still-redoes)
 rg LAUNCHED   "INVALID still redoes the cell, not just reports it" "$RG_ARM" run_gates_verdict INVALID
+# --comms 0 writes no gate verdict; prov_final_verdict stands in (PASS reads
+# CLEAN, FAIL INVALID). Under --comms 1 that line is not read.
+RG_COMMS=0
+RG_EXTRA="prov_final_verdict=PASS"
+rg SKIP       "an ideal-comms cell whose provenance passed is skipped" "$RG_ARM" run_gates_verdict "<none>"
+RG_EXTRA="prov_final_verdict=FAIL"
+rg LAUNCHED   "an ideal-comms cell whose provenance failed is redone" "$RG_ARM" run_gates_verdict "<none>"
+unset RG_EXTRA
+rg SKIP-DIRTY "an ideal-comms cell with no provenance line says so" "$RG_ARM" run_gates_verdict "<none>"
+unset RG_COMMS
+RG_EXTRA="prov_final_verdict=FAIL"
+rg SKIP       "under --comms 1 the gate verdict decides, not provenance" "$RG_ARM"
+unset RG_EXTRA
 
 # REDO_SUSPECT=1 re-rolls SUSPECT cells: tested at 1 (LAUNCHED, stopped by the
 # huge MIN_FREE_MB) and 0 (SKIP-DIRTY). Run inline because rg() has no env hook.
@@ -1125,7 +1184,10 @@ for _spec in SEPARATION_WEIGHT:SEPARATION_WEIGHT_REQ \
              TX_MODEL:TX_MODEL_REQ \
              PLANNER_MODE:PLANNER_MODE_REQ \
              DONE_SOURCE:DONE_SOURCE_REQ \
-             COVERAGE_PLAN:COVERAGE_PLAN_REQ; do
+             COVERAGE_PLAN:COVERAGE_PLAN_REQ \
+             COVERAGE_HOME_WAIT:COVERAGE_HOME_WAIT_REQ \
+             COVERAGE_HELP:COVERAGE_HELP_REQ \
+             CHASE_GATE:CHASE_GATE_REQ; do
   _ek=${_spec%%:*}; _vn=${_spec#*:}
   cases=$((cases+1))
   _ld=$(sed -n "s/^$_ek=\"\${$_ek:-\(.*\)}\"$/\1/p" "$LAUNCHER" | head -1)

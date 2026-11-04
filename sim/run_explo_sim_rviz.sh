@@ -1245,9 +1245,11 @@ teardown() {
   # 2), after every dscovox has exited: each robot's file must exist and its
   # last log line must report mismatch=0. A dscovox killed before its final
   # write leaves no line, and the cell has no exact information measures.
-  # Into comms_gates.txt, so a FAIL makes the run INVALID; COMMS=0 writes no
-  # verdict, so there it is logged only. (notes: gate-provenance-final)
+  # Into comms_gates.txt, so a FAIL makes the run INVALID. COMMS=0 writes no
+  # gate verdict, so prov_final_verdict carries the result in every mode.
+  # (notes: gate-provenance-final)
   if [ "$PROV" = "1" ]; then
+    PROV_VERDICT=PASS
     for r in $ROBOTS; do
       pf="$OUTDIR/$r.prov.bin"
       pl=$(grep -aF "dscovox provenance: final $pf " "$OUTDIR/nav_$r.log" 2>/dev/null | tail -n 1)
@@ -1262,8 +1264,11 @@ teardown() {
                "$r" "$pc" "$([ -s "$pf" ] && echo present || echo MISSING)")
       fi
       log "provenance: $pg"
+      case "$pg" in PASS*) ;; *) PROV_VERDICT=FAIL ;; esac
       [ -f "$OUTDIR/comms_gates.txt" ] && printf '%s\n' "$pg" >> "$OUTDIR/comms_gates.txt"
     done
+    [ -f "$OUTDIR/run_manifest.txt" ] && \
+      echo "prov_final_verdict=$PROV_VERDICT" >> "$OUTDIR/run_manifest.txt"
   fi
   # Final gate verdict. The watcher was killed above, so comms_gates.txt is the
   # only record of what it found; the outage gate can only be decided here.

@@ -809,6 +809,23 @@ first would silently prefer a stale verdict over the live one, and the
 cheap read is the one that cannot be wrong.)
 ```
 
+### resume-ideal-comms-verdict
+
+**An ideal-comms cell's verdict is its provenance check** — attached to `if [ "$COMMS_ON" = "0" ]; then`
+
+```text
+--comms 0 runs no emulator and so no gate watcher: the runner writes no
+run_gates_verdict, and before clean-slate B6 every such cell banked as
+"complete, but run_gates_verdict=<absent>" -- flagged NOT CLEAN on every
+pass, and never redone. Under --comms 0 both reads (the banked cell on
+resume, the fresh cell on its OK line) take prov_final_verdict instead:
+PASS reads as CLEAN, FAIL as INVALID, so a cell whose provenance file
+failed its final self-check is redone like any INVALID cell. A manifest
+without the line (PROV=0, or a runner from before it) still reads as
+absent. COMMS=1 cells are unchanged: their prov_final result is already
+a gate line in comms_gates.txt.
+```
+
 ### resume-redo-suspect-opt-in
 
 **Why REDO_SUSPECT is opt-in** — attached to `if [ "$banked_verdict" = "INVALID" ] || \` (line 1006)

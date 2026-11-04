@@ -267,6 +267,7 @@ TEAM_WORLD_HZ_REQ="$(env_val TEAM_WORLD_HZ 1.0)"
 for _amb in LINK_GATE MIDRUN_SILENCE \
             CELL_WORLD TEAM_WORLD TEAM_WORLD_HZ GLOBAL_ALLOC RECONNECT_GATE \
             RENDEZVOUS_SCHEDULE PURSUIT_PREDICTOR RDV_INTERVAL COVERAGE_PLAN \
+            COVERAGE_HOME_WAIT COVERAGE_HELP CHASE_GATE \
             STOP_ON_DONE DONE_GRACE_S HANG_HB GATES_STRICT POLL_S \
             CLOCK_EVERY_S CLOCK_DEADMAN_S CLOCK_FAIL_MAX MAP_AGREE_MAX_PCT \
             GZ_GUI; do
@@ -356,6 +357,11 @@ DONE_SOURCE_REQ=$(env_val DONE_SOURCE scovox)
 RDV_INTERVAL_REQ=$(env_val RDV_INTERVAL 300)
 # The coverage-loops plan (2d_route only), default duplicated from the runner.
 COVERAGE_PLAN_REQ=$(env_val COVERAGE_PLAN none)
+# E5's switches and the chase check (clean-slate B4, B3), defaults duplicated
+# from the runner.
+COVERAGE_HOME_WAIT_REQ=$(env_val COVERAGE_HOME_WAIT 1)
+COVERAGE_HELP_REQ=$(env_val COVERAGE_HELP 1)
+CHASE_GATE_REQ=$(env_val CHASE_GATE value)
 # Checked here too, so a bad value fails once rather than per cell after a
 # bring-up each; the runner's own checks stay authoritative.
 case "$SHARE_FULL_PERIOD_REQ" in
@@ -395,6 +401,32 @@ case "$COVERAGE_PLAN_REQ" in
     unset _plan ;;
   *) log "ABORT: COVERAGE_PLAN='$COVERAGE_PLAN_REQ' is not none, a .yaml name or an absolute .yaml path."
      exit 2 ;;
+esac
+# Either switch off changes only a plan's walk, so it needs a plan.
+for _sw in COVERAGE_HOME_WAIT:$COVERAGE_HOME_WAIT_REQ COVERAGE_HELP:$COVERAGE_HELP_REQ; do
+  case "${_sw#*:}" in
+    1) ;;
+    0) if [ "$COVERAGE_PLAN_REQ" = none ]; then
+         log "ABORT: ${_sw%%:*}=0 switches a coverage plan's walk; COVERAGE_PLAN=none has none."
+         exit 2
+       fi ;;
+    *) log "ABORT: ${_sw%%:*}='${_sw#*:}' is not 0 or 1."; exit 2 ;;
+  esac
+done
+unset _sw
+# info is the PI arm, pursuit with the chase check swapped; the node refuses it
+# on any other arm, after a whole bring-up.
+case "$CHASE_GATE_REQ" in
+  value) ;;
+  info)
+    for _a in $(printf '%s' "$CELLS" | tr ',' ' '); do
+      if [ "${_a%%:*}" != pursuit ]; then
+        log "ABORT: CHASE_GATE=info runs only on arm pursuit (got ${_a%%:*})."
+        exit 2
+      fi
+    done
+    unset _a ;;
+  *) log "ABORT: CHASE_GATE='$CHASE_GATE_REQ' is not value or info."; exit 2 ;;
 esac
 # cell_latch reads the planning_map census, which every mode keeps under it.
 case "$DONE_CRITERION" in
@@ -482,6 +514,9 @@ for cell in "${CELL_LIST[@]}"; do
       "planner_mode=$PLANNER_MODE_REQ" \
       "done_coverage_source=$DONE_SOURCE_REQ" \
       "coverage_plan=$COVERAGE_PLAN_REQ" \
+      "coverage_home_wait=$COVERAGE_HOME_WAIT_REQ" \
+      "coverage_help=$COVERAGE_HELP_REQ" \
+      "chase_gate=$CHASE_GATE_REQ" \
       "radio=$RADIO_ON" \
       "done_seek_enabled=false"
     do
@@ -511,6 +546,12 @@ for cell in "${CELL_LIST[@]}"; do
       if [ "$k" = "coverage_plan" ] && [ -z "$have" ]; then
         have=none
       fi
+      # Absent is 1, 1 and value: every manifest from before E5's switches and
+      # the chase check.
+      case "$k" in
+        coverage_home_wait|coverage_help) [ -n "$have" ] || have=1 ;;
+        chase_gate) [ -n "$have" ] || have=value ;;
+      esac
       if [ "${have:-<absent>}" != "$want" ]; then
         log "ABORT: $name is complete but its manifest says $k=${have:-<absent>},"
         log "       while this campaign runs $k=$want. Same name, different"
@@ -608,6 +649,13 @@ for cell in "${CELL_LIST[@]}"; do
     # the last one is the verdict reached. (notes: resume-verdict-read)
     banked_verdict=$(sed -n 's/^run_gates_verdict=//p' \
                        "$out/run_manifest.txt" 2>/dev/null | tail -1)
+    # COMMS=0 writes no gate verdict; its provenance check stands in.
+    # (notes: resume-ideal-comms-verdict)
+    if [ "$COMMS_ON" = "0" ]; then
+      banked_verdict=$(sed -n 's/^prov_final_verdict=PASS$/CLEAN/p
+                               s/^prov_final_verdict=FAIL$/INVALID/p' \
+                         "$out/run_manifest.txt" 2>/dev/null | tail -1)
+    fi
     # Only INVALID cells are redone by default; REDO_SUSPECT=1 opts in to
     # re-running SUSPECT ones. Re-rolling conditions the retained sample on
     # whatever made the cell fail. (notes: resume-redo-suspect-opt-in)
@@ -673,6 +721,7 @@ for cell in "${CELL_LIST[@]}"; do
       -u SEPARATION_WEIGHT -u SEPARATION_RADIUS_M -u SEPARATION_MAX_AGE_SEC \
       -u SHARE_FULL_PERIOD_S -u TX_MODEL -u PLANNER_MODE -u DONE_SOURCE \
       -u RDV_INTERVAL -u COVERAGE_PLAN \
+      -u COVERAGE_HOME_WAIT -u COVERAGE_HELP -u CHASE_GATE \
       -u DONE_GRACE_S -u HANG_HB -u POLL_S \
       -u CLOCK_EVERY_S -u CLOCK_DEADMAN_S -u CLOCK_FAIL_MAX \
       -u MAP_AGREE_MAX_PCT -u GZ_GUI \
@@ -698,6 +747,11 @@ for cell in "${CELL_LIST[@]}"; do
     # (notes: ok-line-carries-verdict)
     fresh_verdict=$(sed -n 's/^run_gates_verdict=//p' \
                       "$out/run_manifest.txt" 2>/dev/null | tail -1)
+    if [ "$COMMS_ON" = "0" ]; then
+      fresh_verdict=$(sed -n 's/^prov_final_verdict=PASS$/CLEAN/p
+                              s/^prov_final_verdict=FAIL$/INVALID/p' \
+                        "$out/run_manifest.txt" 2>/dev/null | tail -1)
+    fi
     log "OK $name rc=0 ${reason:-?} t_sim=${endt:-?} wall=${wall}s gates=${fresh_verdict:-<absent>}"
     if [ "${fresh_verdict:-}" != "CLEAN" ]; then
       log "     ^ NOT CLEAN — this cell banks but gate_g8 hard-fails it; see $out/comms_gates.txt"

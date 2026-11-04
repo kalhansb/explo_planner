@@ -2021,8 +2021,10 @@ sweep) before its last write: then the file, if any, is a periodic write up
 to 60 s stale with no known mask, and the cell's exact measures cannot be
 computed. Either way it is a FAIL, so the cell is INVALID and redone.
 It runs here, not in the watcher, because only after every dscovox has
-exited does the final line exist. COMMS=0 writes no gate report, so there the
-result is only logged until the perfect-comms arm's verdict is wired (B6).
+exited does the final line exist. COMMS=0 writes no gate report, so the
+result also goes to the manifest as prov_final_verdict=PASS|FAIL (any robot
+FAIL is FAIL), in every mode; run_campaign.sh reads it as the verdict of a
+--comms 0 cell (clean-slate B6).
 ```
 
 ### gate-map-agreement-report-only
