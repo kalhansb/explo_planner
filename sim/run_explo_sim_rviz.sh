@@ -885,6 +885,16 @@ PLAN_MAP_SIZE="$(flt "${PLAN_MAP_SIZE:-$(awk "BEGIN{print 3*$ROI_HALF}")}")"
 # Cell size (m) of that map; must equal the local planning_map's 0.20. At 0.40
 # the global path ran through gaps between oak halos that the local map seals.
 PLAN_MAP_RES="$(flt "${PLAN_MAP_RES:-0.20}")"
+# Per-square provenance (clean-slate B1). 1 (default): each dscovox_node writes
+# $OUTDIR/<robot>.prov.bin, the first own and first peer sim time of every
+# planning-map square in [-PROV_HALF, PROV_HALF]^2, and teardown gates on its
+# shutdown self-check. 0: off. (notes: provenance-logging)
+PROV="${PROV:-1}"
+case "$PROV" in
+  0|1) ;;
+  *) echo "FATAL: PROV='$PROV' must be 0 or 1" >&2; exit 2 ;;
+esac
+PROV_HALF="$(flt "${PROV_HALF:-$(awk "BEGIN{print $ROI_HALF+2}")}")"
 # Reachability flood radius (m); must be set here: the yaml's auto cap, sized
 # for polar candidates, rejects distant frontiers. 10x ROI_HALF means unbounded;
 # never clamp it to the grid diagonal. 0 is the auto sentinel.
@@ -1206,6 +1216,30 @@ teardown() {
     log "WARN leftover processes, force-killing by pid:"; echo "$LEFT"
     echo "$LEFT" | awk '{print $1}' | xargs -r kill -KILL 2>/dev/null
   fi
+  # Provenance self-check (clean-slate B1, PLAN_clean_slate.md section 4 check
+  # 2), after every dscovox has exited: each robot's file must exist and its
+  # last log line must report mismatch=0. A dscovox killed before its final
+  # write leaves no line, and the cell has no exact information measures.
+  # Into comms_gates.txt, so a FAIL makes the run INVALID; COMMS=0 writes no
+  # verdict, so there it is logged only. (notes: gate-provenance-final)
+  if [ "$PROV" = "1" ]; then
+    for r in $ROBOTS; do
+      pf="$OUTDIR/$r.prov.bin"
+      pl=$(grep -aF "dscovox provenance: final $pf " "$OUTDIR/nav_$r.log" 2>/dev/null | tail -n 1)
+      pc=$(printf '%s\n' "$pl" | sed -n 's/.* \(self=[0-9]* .*mismatch=[0-9]*\)$/\1/p')
+      if [ -s "$pf" ] && [ "${pc##*mismatch=}" = "0" ]; then
+        pg=$(printf 'PASS\tprov_final\t%s: %s' "$r" "$pc")
+      elif [ -z "$pc" ]; then
+        pg=$(printf 'FAIL\tprov_final\t%s: no final provenance line in nav_%s.log (dscovox killed before its last write?); file %s' \
+               "$r" "$r" "$([ -s "$pf" ] && echo present || echo MISSING)")
+      else
+        pg=$(printf 'FAIL\tprov_final\t%s: %s; file %s' \
+               "$r" "$pc" "$([ -s "$pf" ] && echo present || echo MISSING)")
+      fi
+      log "provenance: $pg"
+      [ -f "$OUTDIR/comms_gates.txt" ] && printf '%s\n' "$pg" >> "$OUTDIR/comms_gates.txt"
+    done
+  fi
   # Final gate verdict. The watcher was killed above, so comms_gates.txt is the
   # only record of what it found; the outage gate can only be decided here.
   # (notes: teardown-final-gate-verdict)
@@ -1493,6 +1527,9 @@ fi
 # dscovox_node fuses every other robot's binary and each planner reads a team
 # map, not a pairwise one. (notes: nav-launch-per-robot-roster)
 for r in $ROBOTS; do
+  PROV_NAV_ARGS=()
+  [ "$PROV" = "1" ] && PROV_NAV_ARGS=( provenance_path:="$OUTDIR/$r.prov.bin"
+                                       provenance_half_m:=$PROV_HALF )
   start nav_$r "$OUTDIR/nav_$r.log" \
     ros2 launch simple_nav_3d simple_nav_3d.launch.py robot:=$r mode:=ugv \
       mapping:=dscovox_lidar peers:="$(peers_csv "$r")" \
@@ -1500,7 +1537,8 @@ for r in $ROBOTS; do
       voxel_resolution_m:=$VOXEL_RES \
       global_planning_map_size_m:=$PLAN_MAP_SIZE \
       global_planning_map_resolution:=$PLAN_MAP_RES \
-      ${FULL_NAV_ARGS[@]+"${FULL_NAV_ARGS[@]}"}
+      ${FULL_NAV_ARGS[@]+"${FULL_NAV_ARGS[@]}"} \
+      ${PROV_NAV_ARGS[@]+"${PROV_NAV_ARGS[@]}"}
 done
 for r in $ROBOTS; do
   wait_for 180 "$r planning_map" -- \
@@ -1887,6 +1925,8 @@ MANIFEST="$OUTDIR/run_manifest.txt"
   echo "roi_half=$ROI_HALF"
   echo "plan_map_size_m=$PLAN_MAP_SIZE"
   echo "plan_map_res_m=$PLAN_MAP_RES"
+  echo "prov=$PROV"
+  echo "prov_half_m=$PROV_HALF"
   echo "cost_grid_radius_cap_m=$COST_CAP"
   echo "candidate_min_goal_dist_m=$MIN_GOAL_DIST"
   echo "utility_cost_exponent=$UTIL_GAMMA"

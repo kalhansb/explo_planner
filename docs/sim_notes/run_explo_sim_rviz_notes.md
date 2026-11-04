@@ -1540,6 +1540,25 @@ that name being made real. Both planners now read this topic; neither reads
 the other's.
 ```
 
+### provenance-logging
+
+**Per-square provenance knob** — attached to `PROV="${PROV:-1}"` (line 892)
+
+```text
+Clean-slate B1 (PLAN_clean_slate.md section 4). The supervisor's exact
+information measures (D, R, T_cov) need, per planning-map square and per
+robot, when it was first seen by that robot's own scans and when it first
+arrived from a teammate. dscovox_node keeps that on the planning map's own
+0.20 m grid, before inflation, and writes <robot>.prov.bin (about 2.7 MB:
+float32 t_self, float32 t_peer, uint8 first_peer, uint8 final known mask,
+520 x 520 at the default crop) every 60 sim s and at shutdown.
+The crop is ROI_HALF + 2, so the ROI edge squares are inside it; it must fit
+in the planning map (the launch refuses a half-side above PLAN_MAP_SIZE/2).
+On by default for every arm: the logging does not change what any robot
+does, and an arm without it has no exact measures. PROV=0 only to reproduce
+a pre-gen-42 cell.
+```
+
 ### cost-grid-flood-cap
 
 **Reachability flood radius cap** — attached to `COST_CAP="$(flt "${COST_CAP:-$(awk "BEGIN{print 10*$ROI_HALF}")}")"` (line 1618)
@@ -1954,6 +1973,25 @@ successful whatever the gates found at minute 40. Includes the outage gate,
 which can only be decided at the end: a COMMS=1 run whose link never dropped
 is a control run wearing a treatment label, and nothing before this point
 can tell.
+```
+
+### gate-provenance-final
+
+**Provenance self-check at teardown** — attached to `if [ "$PROV" = "1" ]; then` (line 1225)
+
+```text
+Every robot's stamped set must equal its final known mask, square for
+square (PLAN_clean_slate.md section 4 check 2). dscovox computes both in its
+destructor, after the SIGINT above, and logs
+  dscovox provenance: final <file> self=.. peer=.. stamped=.. known=.. mismatch=N
+The gate needs that line with N = 0 AND the file on disk. The line is
+missing when dscovox was SIGKILLed (by launch's escalation or the leftover
+sweep) before its last write: then the file, if any, is a periodic write up
+to 60 s stale with no known mask, and the cell's exact measures cannot be
+computed. Either way it is a FAIL, so the cell is INVALID and redone.
+It runs here, not in the watcher, because only after every dscovox has
+exited does the final line exist. COMMS=0 writes no gate report, so there the
+result is only logged until the perfect-comms arm's verdict is wired (B6).
 ```
 
 ### gate-map-agreement-report-only
