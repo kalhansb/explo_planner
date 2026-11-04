@@ -190,4 +190,99 @@ GateVerdict evaluateReconnectGate(const CellWorld& world,
   return v;
 }
 
+InfoGateVerdict evaluateInfoGate(const CellWorld& world,
+                                 const std::vector<MissingPeer>& missing,
+                                 int my_cell,
+                                 const PursuitPredictor::Config& pcfg,
+                                 long long cell_value_mm) {
+  InfoGateVerdict v;
+  // The value gate's fail-open ladder, so PI and pursuit refuse alike.
+  if (!world.configured()) {
+    v.refused  = "world-unconfigured";
+    v.dispatch = true;
+    return v;
+  }
+  if (missing.empty()) {
+    v.refused  = "no-missing-peer-identified";
+    v.dispatch = true;
+    return v;
+  }
+  if (!world.grid().valid(my_cell)) {
+    v.refused  = "self-unlocatable";
+    v.dispatch = true;
+    return v;
+  }
+
+  // The best priced peer, and the first one that could not be priced: an
+  // unpriced peer fails open only if no priced peer is worth the chase.
+  // (notes: info-gate-unpriced-peer)
+  InfoGateVerdict best, unpriced;
+  for (const MissingPeer& p : missing) {
+    if (p.id < 0 || p.id >= 32) {
+      v.refused  = "peer-id-out-of-mask-range";
+      v.dispatch = true;
+      return v;
+    }
+    if (p.finished) continue;
+    InfoGateVerdict c;
+    c.target   = p.id;
+    c.tour_len = static_cast<int>(p.track.tour.size());
+    if (p.track.tour.empty()) {
+      if (unpriced.target < 0) { unpriced = c; unpriced.refused = "peer-tour-empty"; }
+      continue;
+    }
+    // Cells p reaches before I can get to it are lost to a chase, so counting
+    // starts at the intercept the chase drives to. Without one the chase
+    // drives the trail: the whole tour counts, the leg is to p's last cell.
+    const PursuitTarget pt =
+        PursuitPredictor::predict(world, p.track, my_cell, pcfg);
+    const int leg_cell = pt.valid() ? pt.cell : p.cell;
+    if (!world.grid().valid(leg_cell)) {
+      if (unpriced.target < 0) { unpriced = c; unpriced.refused = "peer-position-unknown"; }
+      continue;
+    }
+    c.from_index = pt.valid() ? pt.win_index : 0;
+    const uint32_t bit = 1u << p.id;
+    for (size_t k = static_cast<size_t>(c.from_index); k < p.track.tour.size(); ++k) {
+      const int id = p.track.tour[k];
+      if (!world.grid().valid(id)) continue;
+      const CellWorld::Cell& cell = world.cell(id);
+      const bool done = cell.status == CellStatus::COVERED ||
+                        cell.status == CellStatus::COVERED_BY_OTHERS;
+      if (done && (cell.known_by & bit) == 0) c.info_cell_ids.push_back(id);
+    }
+    c.info_cells = static_cast<int>(c.info_cell_ids.size());
+    c.saving_mm  = c.info_cells * cell_value_mm;
+    c.leg_mm     = GlobalAllocator::costMm(world, my_cell, leg_cell);
+    c.net_mm     = c.saving_mm - c.leg_mm;
+    if (best.target < 0 || c.net_mm > best.net_mm ||
+        (c.net_mm == best.net_mm && c.leg_mm < best.leg_mm))
+      best = c;
+  }
+
+  // STRICT, as the value gate: net 0 is a drive for nothing gained.
+  if (best.target >= 0 && best.net_mm > 0) {
+    best.dispatch = true;
+    return best;
+  }
+  if (unpriced.target >= 0) {
+    unpriced.dispatch = true;
+    return unpriced;
+  }
+  return best;  // declined; target -1 when every missing peer is finished
+}
+
+std::string chaseGateConfigError(const std::string& chase_gate,
+                                 bool arm_is_pursuit,
+                                 double info_cell_value_m) {
+  if (chase_gate != "value" && chase_gate != "info")
+    return "chase_gate=" + chase_gate + ": must be value or info";
+  if (chase_gate == "info" && !arm_is_pursuit)
+    return "chase_gate=info is the PI arm and runs only on arm=pursuit";
+  if (!(info_cell_value_m > 0.0))
+    return "info_cell_value_m=" + std::to_string(info_cell_value_m) +
+           ": must be positive";
+  return "";
+}
+
 }  // namespace explo_planner

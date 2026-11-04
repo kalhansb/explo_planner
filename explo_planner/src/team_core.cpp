@@ -11,6 +11,27 @@ namespace gen34 {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 using F = LogField;
+
+// The chase check's own fields, on both chase lines that carry a verdict. PI's
+// numbers and its shadow appear only under gate=info, so a pursuit line is
+// unchanged apart from `gate`. (DESIGN_pursuit_info.md §6)
+void addGateFields(LogFields& f, const ChaseGateVerdict& gv) {
+  f.push_back(F::str("gate", gv.gate));
+  if (gv.gate != "info") return;
+  f.push_back(F::integer("info_cells", gv.info_cells));
+  f.push_back(F::str("info_cell_ids", gv.info_cell_ids));
+  f.push_back(F::integer("tour_len", gv.tour_len));
+  f.push_back(F::integer("from_index", gv.from_index));
+  f.push_back(F::integer("saving_mm", gv.saving_mm));
+  f.push_back(F::integer("net_mm", gv.net_mm));
+  f.push_back(F::num("info_cell_value_m", gv.info_cell_value_m));
+  f.push_back(F::boolean("shadow_dispatch", gv.shadow_dispatch));
+  f.push_back(F::integer("shadow_peer", gv.shadow_peer));
+  f.push_back(F::str("shadow_refused", gv.shadow_refused));
+  f.push_back(F::integer("shadow_c_no_mm", gv.shadow_c_no_mm));
+  f.push_back(F::integer("shadow_c_re_mm", gv.shadow_c_re_mm));
+  f.push_back(F::integer("shadow_leg_mm", gv.shadow_leg_mm));
+}
 }  // namespace
 
 double dist(const Vec2& a, const Vec2& b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -988,12 +1009,14 @@ void TeamCore::updateChase() {
   }
   count(failopen ? "chase_gate_failopen" : (gv.dispatch ? "chase_gate_dispatch" : "chase_gate_declined"));
   if (!go) {
-    emit("chase", {F::str("action", "declined"), F::integer("peer", target),
+    LogFields f = {F::str("action", "declined"), F::integer("peer", target),
                    F::integer("c_no_mm", gv.c_no_mm), F::integer("c_re_mm", gv.c_re_mm),
                    F::integer("leg_mm", gv.leg_mm),
                    F::integer("re_makespan_mm", gv.re_makespan_mm),
                    F::integer("re_self_mm", gv.re_self_mm),
-                   F::integer("unshared_cells", gv.unshared_cells)});
+                   F::integer("unshared_cells", gv.unshared_cells)};
+    addGateFields(f, gv);
+    emit("chase", std::move(f));
     return;
   }
   chase_ = Chase{};
@@ -1009,7 +1032,7 @@ void TeamCore::updateChase() {
   startPoint();
   count("chase_start");
   count(std::string("chase_first_") + chase_.points[0].kind);
-  emit("chase", {F::str("action", "start"), F::integer("peer", target),
+  LogFields f = {F::str("action", "start"), F::integer("peer", target),
                  F::str("first", chase_.points[0].kind),
                  F::integer("points", (long long)chase_.points.size()),
                  F::boolean("failopen", failopen), F::str("refused", gv.refused),
@@ -1017,7 +1040,9 @@ void TeamCore::updateChase() {
                  F::integer("leg_mm", gv.leg_mm),
                  F::integer("re_makespan_mm", gv.re_makespan_mm),
                  F::integer("re_self_mm", gv.re_self_mm),
-                 F::num("silence_sec", now_ - r.rx_time)});
+                 F::num("silence_sec", now_ - r.rx_time)};
+  addGateFields(f, gv);
+  emit("chase", std::move(f));
 }
 
 // ── Mission: the priority list (§8.4) ───────────────────────────────────────

@@ -64,6 +64,7 @@
 
 #include "explo_planner/cell_world.hpp"
 #include "explo_planner/global_allocator.hpp"
+#include "explo_planner/pursuit_predictor.hpp"
 
 namespace explo_planner {
 
@@ -72,6 +73,9 @@ struct MissingPeer {
   int  id       = -1;     ///< fleet id; the bit index into `known_by`
   int  cell     = -1;     ///< its last known cell, -1 if we never located it
   bool finished = false;  ///< finished peers are ignored entirely (§3.6)
+  /// Its last first-hand tour, position and age. Read only by
+  /// evaluateInfoGate; the value gate ignores it.
+  PursuitPredictor::PeerTrack track;
 };
 
 /// The verdict, and every number that produced it. All of it is logged: a
@@ -130,6 +134,45 @@ GateVerdict evaluateReconnectGate(const CellWorld& world,
 /// both failure directions. (notes: reconnect-gate-unshared-count)
 int unsharedCellCount(const CellWorld& world,
                       const std::vector<MissingPeer>& missing);
+
+/// The information check (arm PI, clean-slate B3, DESIGN_pursuit_info.md §3).
+/// Per unfinished missing peer p: count the cells of p's last tour, from the
+/// predicted intercept on, that are COVERED in my world and lack p's bit in
+/// `known_by` (the useful cells). Telling p saves cell_value_mm of driving per
+/// useful cell; the chase costs my drive to the intercept (costMm, once).
+/// Dispatch to the largest net = saving - leg, if it is above zero
+/// (STRICTLY); ties go to the shorter leg. (notes: info-gate-evaluate)
+struct InfoGateVerdict {
+  bool dispatch = false;
+  /// The peer the numbers below are for: the best priced peer even when it
+  /// declines, the peer that could not be priced on a fail-open, -1 if none.
+  int target = -1;
+  int info_cells = 0;              ///< useful cells for the target
+  std::vector<int> info_cell_ids;  ///< and which
+  int tour_len = 0;                ///< the target's tour length
+  /// Tour index counting started from: the intercept, or 0 when the predictor
+  /// refused and the whole tour counts. -1 when the target was not priced;
+  /// the three numbers below mean something only when this is >= 0.
+  int from_index = -1;
+  long long saving_mm = -1, leg_mm = -1, net_mm = -1;
+  /// Non-empty when the check could not be judged: `dispatch` is then true.
+  std::string refused;
+};
+
+/// my_cell is the cell I stand in; pcfg is the predictor the chase drives
+/// with, so the check, its cost and the chase share one intercept.
+InfoGateVerdict evaluateInfoGate(const CellWorld& world,
+                                 const std::vector<MissingPeer>& missing,
+                                 int my_cell,
+                                 const PursuitPredictor::Config& pcfg,
+                                 long long cell_value_mm);
+
+/// Why chase_gate / info_cell_value_m cannot run, or "" when they can: the
+/// gate is "value" or "info", "info" only on the pursuit arm, and the cell
+/// value is positive.
+std::string chaseGateConfigError(const std::string& chase_gate,
+                                 bool arm_is_pursuit,
+                                 double info_cell_value_m);
 
 /// Makespan of an allocation: the largest single-vehicle route cost, which is
 /// when the LAST robot finishes and therefore when exploration is done. Not the

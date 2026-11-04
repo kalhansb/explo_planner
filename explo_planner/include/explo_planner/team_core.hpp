@@ -189,7 +189,20 @@ struct ChaseGateVerdict {
   std::string refused;      ///< non-empty: the gate could not price (fails open)
   long long c_no_mm = -1, c_re_mm = -1, leg_mm = -1;
   long long re_makespan_mm = -1, re_self_mm = -1;  ///< c_re's two sides (B7)
-  int unshared_cells = 0;
+  int unshared_cells = 0;   ///< the value gate's knowledge count, either gate
+  /// "value" (pursuit) or "info" (PI, clean-slate B3). Under "info" dispatch,
+  /// peer, refused and leg_mm are PI's (leg_mm = my drive to the intercept),
+  /// c_* and re_* stay -1, and the value gate's verdict on the same inputs
+  /// rides along as shadow_*, logged only.
+  std::string gate = "value";
+  int info_cells = 0, tour_len = 0, from_index = -1;
+  std::string info_cell_ids;  ///< comma-separated
+  long long saving_mm = -1, net_mm = -1;
+  double info_cell_value_m = 0.0;
+  bool shadow_dispatch = false;
+  int shadow_peer = -1;
+  std::string shadow_refused;
+  long long shadow_c_no_mm = -1, shadow_c_re_mm = -1, shadow_leg_mm = -1;
 };
 
 class TeamOracle {

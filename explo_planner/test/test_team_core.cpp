@@ -1643,6 +1643,47 @@ TEST(TeamCoreChase, DeclinedGateRetriesOnItsPeriod) {
   EXPECT_GE(countEvents(r.b[0], "chase", "declined"), 2);
 }
 
+/// PI (clean-slate B3): a gate=info verdict's own numbers and its shadow reach
+/// both chase lines; a pursuit line carries gate=value and none of them.
+TEST(TeamCoreChase, InfoGateFieldsReachTheChaseLines) {
+  for (const bool go : {false, true}) {
+    Rig r = chasePair();
+    ChaseGateVerdict& g = r.b[0].oracle.gate;
+    g.dispatch = go;
+    g.peer = 1;
+    g.gate = "info";
+    g.info_cells = 2;
+    g.info_cell_ids = "9,14";
+    g.from_index = 1;
+    g.net_mm = 20000;
+    g.shadow_dispatch = !go;
+    g.shadow_c_re_mm = 777;
+    ASSERT_TRUE(r.until([&] {
+      return countEvents(r.b[0], "chase", go ? "start" : "declined") > 0;
+    }, 120));
+    const TeamEvent* e = lastEvent(r.b[0], "chase", go ? "start" : "declined");
+    ASSERT_NE(e, nullptr);
+    ASSERT_NE(findField(e->fields, "gate"), nullptr);
+    EXPECT_EQ(findField(e->fields, "gate")->s, "info");
+    ASSERT_NE(findField(e->fields, "info_cell_ids"), nullptr) << go;
+    EXPECT_EQ(findField(e->fields, "info_cell_ids")->s, "9,14");
+    EXPECT_EQ(findField(e->fields, "info_cells")->i, 2);
+    EXPECT_EQ(findField(e->fields, "from_index")->i, 1);
+    EXPECT_EQ(findField(e->fields, "net_mm")->i, 20000);
+    EXPECT_EQ(findField(e->fields, "shadow_dispatch")->b, !go);
+    EXPECT_EQ(findField(e->fields, "shadow_c_re_mm")->i, 777);
+  }
+  Rig r = chasePair();
+  r.b[0].oracle.gate.dispatch = false;
+  ASSERT_TRUE(r.until([&] { return countEvents(r.b[0], "chase", "declined") > 0; }, 120));
+  const TeamEvent* e = lastEvent(r.b[0], "chase", "declined");
+  ASSERT_NE(e, nullptr);
+  ASSERT_NE(findField(e->fields, "gate"), nullptr);
+  EXPECT_EQ(findField(e->fields, "gate")->s, "value");
+  EXPECT_EQ(findField(e->fields, "info_cells"), nullptr);
+  EXPECT_EQ(findField(e->fields, "shadow_dispatch"), nullptr);
+}
+
 TEST(TeamCoreChase, RefusedGateFailsOpen) {
   Rig r = chasePair();
   r.b[0].oracle.gate.refused = "no-cells";

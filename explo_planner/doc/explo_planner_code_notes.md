@@ -1079,6 +1079,26 @@ merge that did not actually transfer the status — and a count is testable
 where a bool is only ever anecdote.
 ```
 
+### info-gate-evaluate
+
+**PI's information check** — in `evaluateInfoGate`, attached to `struct InfoGateVerdict {` (line 145)
+
+```text
+Clean-slate B3; the design and its decisions are in
+~/hmr_campaign/DESIGN_pursuit_info.md. Pursuit asks whether chasing makes
+the team finish sooner; PI asks whether I hold finished cells (COVERED or
+COVERED_BY_OTHERS) on the peer's remaining tour that it does not know are
+finished, and whether telling it saves more driving than the chase costs.
+Both sides are metres of driving: info_cell_value_m (30 m, the V2 dense
+N=2 team distance per cell, rounded down) per useful cell against
+costMm(my cell, intercept). The intercept is PursuitPredictor's, with the
+config the chase drives with, so the check, its cost and the chase name
+the same cell; cells before it are lost to a chase and not counted. With
+no intercept the chase drives the trail, so the whole tour counts and the
+leg is to the peer's last cell. The peer's position matters only there:
+with an intercept it is priced at the intercept, even off the grid.
+```
+
 ## include/explo_planner/separation.hpp
 
 ### separation-radius-bounds
@@ -2618,6 +2638,21 @@ handles that case (explore on the fallback allowance, then hold in place
 and beacon — the last-contact midpoint it used to name was deleted on
 2026-09-16); the gate has no basis to price it and must not turn "I do
 not know" into "do not go".
+```
+
+### info-gate-unpriced-peer
+
+**A peer PI cannot price** — in `evaluateInfoGate`, attached to `InfoGateVerdict best, unpriced;` (line 219)
+
+```text
+An empty tour (an unfinished peer whose last first-hand beacon carried no
+route) or no leg cell cannot be priced. That is the fail-open rule, but
+only when no priced peer is worth the chase: a priced peer with net > 0
+is chased, otherwise the first unpriced one is, with `refused` naming
+why. Declining would turn "I cannot tell" into "do not go", which the
+value gate never does either. A homing peer never reaches here: kHome
+needs the finish latch, so its beacon says finished and TeamCore leaves
+it off the missing list.
 ```
 
 ### gate-two-futures-one-peer

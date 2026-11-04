@@ -481,6 +481,12 @@ private:
   // test the guess needs to be able to vary it alone.
   double pursuit_mdp_peer_speed_mps_ = -1.0;
 
+  // The chase check: "value" (pursuit, evaluateReconnectGate) or "info" (PI,
+  // evaluateInfoGate, pursuit arm only), and PI's driving per useful cell in
+  // mm. (clean-slate B3, DESIGN_pursuit_info.md)
+  std::string chase_gate_ = "value";
+  long long   info_cell_value_mm_ = 30000;
+
   // This robot's global tour from the last allocator solve, broadcast as
   // TeamBeacon.my_tour; empty when the allocator is off or refused. doPlan
   // assigns it per solve; publishBeacon clears it outside the exploration
@@ -2458,6 +2464,22 @@ ExploPlannerNode::ExploPlannerNode()
                           pursuit_mdp_cfg_.max_horizon_sec);
     exp_log_->addParamNum("pursuit_mdp_min_probability",
                           pursuit_mdp_cfg_.min_probability);
+  }
+
+  // --- Chase check (PI, clean-slate B3) -------------------------------------
+  // Read in every arm, as the predictor is, so every run record carries them.
+  chase_gate_ = dp("chase_gate", std::string("value"));
+  const double info_cell_value_m = dp("info_cell_value_m", 30.0);
+  const std::string chase_gate_err = chaseGateConfigError(
+      chase_gate_, arm_ == gen34::Arm::kPursuit, info_cell_value_m);
+  if (!chase_gate_err.empty()) {
+    RCLCPP_FATAL(get_logger(), "%s", chase_gate_err.c_str());
+    throw std::runtime_error(chase_gate_err);
+  }
+  info_cell_value_mm_ = std::llround(info_cell_value_m * 1000.0);
+  if (exp_log_) {
+    exp_log_->addParamStr("chase_gate", chase_gate_);
+    exp_log_->addParamNum("info_cell_value_m", info_cell_value_m);
   }
 
   // Without the allocator and a cell world the plan falls back to the team's
@@ -7289,11 +7311,14 @@ bool ExploPlannerNode::oracleLineOfSight(const gen34::Vec2& a,
                       sight_end_clear_m_);
 }
 
-// The value gate over the missing peers (evaluateReconnectGate). Without the
-// allocator and a cell world it cannot price, and TeamCore fails open.
+// The chase check over the missing peers: the value gate
+// (evaluateReconnectGate), or under chase_gate=info PI's check
+// (evaluateInfoGate) with the value gate as its logged shadow. Without the
+// allocator and a cell world neither can price, and TeamCore fails open.
 gen34::ChaseGateVerdict ExploPlannerNode::oracleChaseGate(
     const std::vector<gen34::ChaseGateView>& missing) const {
   gen34::ChaseGateVerdict v;
+  v.gate = chase_gate_;
   if (!global_alloc_enable_ || !cell_world_.configured()) {
     v.dispatch = true;
     v.refused = "allocator off";
@@ -7309,12 +7334,46 @@ gen34::ChaseGateVerdict ExploPlannerNode::oracleChaseGate(
                               static_cast<float>(m.last_position.y))
                      : -1;
     p.finished = m.finished;
+    p.track.tour = m.tour;
+    p.track.x = m.last_position.x;
+    p.track.y = m.last_position.y;
+    p.track.have_position = m.known;
+    p.track.age_sec = m.age_sec;
     mp.push_back(p);
   }
   const std::vector<AllocRobot> robots =
       allocVehicles(latest_pos_.x(), latest_pos_.y(), nullptr, 0.0, 0.0);
+  // One value-gate call for both gates: pursuit decides on it, PI logs it as
+  // its shadow, so the shadow is pursuit's verdict on the same inputs.
   const GateVerdict gv =
       evaluateReconnectGate(cell_world_, robots, mp, alloc_cfg_);
+  v.unshared_cells = gv.unshared_cells;
+  if (chase_gate_ == "info") {
+    // The intercept PI counts from is oracleIntercept's: same predictor, same
+    // cell, same track.
+    const int my_cell = have_pose_ ? g.idAt(latest_pos_.x(), latest_pos_.y()) : -1;
+    const InfoGateVerdict iv = evaluateInfoGate(
+        cell_world_, mp, my_cell, pursuit_mdp_cfg_, info_cell_value_mm_);
+    v.dispatch = iv.dispatch;
+    v.peer = iv.target;
+    v.refused = iv.refused;
+    v.leg_mm = iv.leg_mm;
+    v.info_cells = iv.info_cells;
+    for (size_t i = 0; i < iv.info_cell_ids.size(); ++i)
+      v.info_cell_ids += (i ? "," : "") + std::to_string(iv.info_cell_ids[i]);
+    v.tour_len = iv.tour_len;
+    v.from_index = iv.from_index;
+    v.saving_mm = iv.saving_mm;
+    v.net_mm = iv.net_mm;
+    v.info_cell_value_m = info_cell_value_mm_ / 1000.0;
+    v.shadow_dispatch = gv.dispatch;
+    v.shadow_peer = gv.leg_peer_id;
+    v.shadow_refused = gv.refused;
+    v.shadow_c_no_mm = gv.c_no_mm;
+    v.shadow_c_re_mm = gv.c_re_mm;
+    v.shadow_leg_mm = gv.leg_mm;
+    return v;
+  }
   v.dispatch = gv.dispatch;
   v.peer = gv.leg_peer_id;
   v.refused = gv.refused;
@@ -7323,7 +7382,6 @@ gen34::ChaseGateVerdict ExploPlannerNode::oracleChaseGate(
   v.leg_mm = gv.leg_mm;
   v.re_makespan_mm = gv.re_makespan_mm;
   v.re_self_mm = gv.re_self_mm;
-  v.unshared_cells = gv.unshared_cells;
   return v;
 }
 

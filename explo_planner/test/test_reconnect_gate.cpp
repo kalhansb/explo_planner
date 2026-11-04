@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -482,4 +483,297 @@ TEST(GateCrossPerspective, ConvergedWorldsPriceTheSameFutures) {
   ASSERT_EQ(from_b.refused, "");
   // The assume-comms future is a property of the world, not of who is asking.
   EXPECT_EQ(from_a.re_makespan_mm, from_b.re_makespan_mm);
+}
+
+// ======================================================================
+// The information check (PI, clean-slate B3; DESIGN_pursuit_info.md §8).
+// Me at cell 0; along row 0 a peer at cell c is c x 10 m away. The peer does
+// not move in this predictor, so the intercept is the tour cell it stands in.
+// ======================================================================
+
+namespace {
+
+constexpr long long kCell30 = 30000;   // L_cell = 30 m
+
+PursuitPredictor::Config stillPeer() {
+  PursuitPredictor::Config c;
+  c.peer_speed_mps = 1e-3;
+  c.dwell_sec      = 1e9;
+  c.offroute_half_life_sec = 0.0;   // off
+  c.max_horizon_sec = 1e6;
+  return c;
+}
+
+/// Peer `id` standing in `cell`, on `tour`, heard just now.
+MissingPeer onTour(const CellWorld& w, int id, int cell, std::vector<int> tour) {
+  MissingPeer p;
+  p.id = id;
+  p.cell = cell;
+  p.track.tour = std::move(tour);
+  float cx = 0.0f, cy = 0.0f;
+  w.grid().centre(cell, cx, cy);
+  p.track.x = cx;
+  p.track.y = cy;
+  p.track.have_position = true;
+  return p;
+}
+
+/// Peer 1 at row-0 cell c, its tour [c, c + 5], and c + 5 finished by me.
+InfoGateVerdict oneCellAt(int c, CellWorld* out = nullptr) {
+  CellWorld w = world5(0);
+  w.commitSelf(c + 5, CellStatus::COVERED);
+  const InfoGateVerdict v = evaluateInfoGate(
+      w, {onTour(w, 1, c, {c, c + 5})}, 0, stillPeer(), kCell30);
+  if (out) *out = w;
+  return v;
+}
+
+}  // namespace
+
+// Tests 1-3: one useful cell is worth 30 m of drive, strictly.
+TEST(InfoGate, OneUsefulCellIsWorthADriveUnderThirtyMetres) {
+  const InfoGateVerdict v = oneCellAt(2);   // 20 m
+  EXPECT_EQ(v.refused, "");
+  EXPECT_EQ(v.target, 1);
+  EXPECT_EQ(v.info_cells, 1);
+  EXPECT_EQ(v.info_cell_ids, std::vector<int>({7}));
+  EXPECT_EQ(v.from_index, 0);
+  EXPECT_EQ(v.leg_mm, 20000);
+  EXPECT_EQ(v.saving_mm, 30000);
+  EXPECT_EQ(v.net_mm, 10000);
+  EXPECT_TRUE(v.dispatch);
+}
+
+TEST(InfoGate, OneUsefulCellIsNotWorthAFortyMetreDrive) {
+  const InfoGateVerdict v = oneCellAt(4);   // 40 m
+  EXPECT_EQ(v.refused, "");
+  EXPECT_EQ(v.info_cells, 1);
+  EXPECT_EQ(v.net_mm, -10000);
+  EXPECT_FALSE(v.dispatch);
+}
+
+TEST(InfoGate, ANetOfZeroDoesNotChase) {
+  const InfoGateVerdict v = oneCellAt(3);   // 30 m
+  EXPECT_EQ(v.refused, "");
+  EXPECT_EQ(v.net_mm, 0);
+  EXPECT_FALSE(v.dispatch);
+}
+
+// Test 4, with its control: the saving scales with the useful cells.
+TEST(InfoGate, TwoUsefulCellsPayForTheDriveOneCannot) {
+  CellWorld w = world5(0);
+  w.commitSelf(9, CellStatus::COVERED);
+  const std::vector<MissingPeer> m = {onTour(w, 1, 4, {4, 9, 14})};
+  const InfoGateVerdict one = evaluateInfoGate(w, m, 0, stillPeer(), kCell30);
+  EXPECT_EQ(one.info_cells, 1);
+  EXPECT_FALSE(one.dispatch);
+  w.commitSelf(14, CellStatus::COVERED);
+  const InfoGateVerdict two = evaluateInfoGate(w, m, 0, stillPeer(), kCell30);
+  EXPECT_EQ(two.info_cells, 2);
+  EXPECT_EQ(two.leg_mm, 40000);
+  EXPECT_EQ(two.net_mm, 20000);
+  EXPECT_TRUE(two.dispatch);
+}
+
+// Test 5: a cell the peer already knows is finished is no news.
+TEST(InfoGate, ACellWithThePeersBitIsNotUseful) {
+  CellWorld w;
+  ASSERT_TRUE(oneCellAt(2, &w).dispatch) << "control";
+  w.markKnownBy(7, 1);
+  const InfoGateVerdict v =
+      evaluateInfoGate(w, {onTour(w, 1, 2, {2, 7})}, 0, stillPeer(), kCell30);
+  EXPECT_EQ(v.info_cells, 0);
+  EXPECT_FALSE(v.dispatch);
+  EXPECT_EQ(v.refused, "");
+}
+
+// Test 6: the peer is at index 1 of [7, 2, 12], so it has passed cell 7.
+TEST(InfoGate, ACellBeforeTheInterceptIsNotCounted) {
+  CellWorld w = world5(0);
+  w.commitSelf(7, CellStatus::COVERED);
+  const std::vector<MissingPeer> m = {onTour(w, 1, 2, {7, 2, 12})};
+  const InfoGateVerdict before = evaluateInfoGate(w, m, 0, stillPeer(), kCell30);
+  EXPECT_EQ(before.from_index, 1);
+  EXPECT_EQ(before.info_cells, 0);
+  EXPECT_FALSE(before.dispatch);
+  w.commitSelf(12, CellStatus::COVERED);
+  const InfoGateVerdict after = evaluateInfoGate(w, m, 0, stillPeer(), kCell30);
+  EXPECT_EQ(after.info_cell_ids, std::vector<int>({12}));
+  EXPECT_TRUE(after.dispatch);
+}
+
+// Test 7: only finished cells count; a teammate's finish counts too.
+TEST(InfoGate, OnlyFinishedCellsCount) {
+  CellWorld w = world5(0);
+  const std::vector<MissingPeer> m = {onTour(w, 1, 2, {2, 7})};
+  EXPECT_EQ(evaluateInfoGate(w, m, 0, stillPeer(), kCell30).info_cells, 0)
+      << "UNSEEN";
+  w.commitSelf(7, CellStatus::EXPLORING);
+  EXPECT_EQ(evaluateInfoGate(w, m, 0, stillPeer(), kCell30).info_cells, 0)
+      << "EXPLORING";
+
+  CellWorld o = world5(0);
+  CellWorld::WireCell wc;
+  wc.id = 7;
+  wc.status = 2;
+  wc.known_by = 1u << 2;
+  wc.update_id = 1;
+  o.mergeWire(2, {wc});
+  ASSERT_EQ(o.cell(7).status, CellStatus::COVERED_BY_OTHERS);
+  ASSERT_EQ(o.cell(7).known_by & (1u << 1), 0u);
+  const InfoGateVerdict v = evaluateInfoGate(o, m, 0, stillPeer(), kCell30);
+  EXPECT_EQ(v.info_cells, 1) << "finished by robot 2, news to robot 1";
+  EXPECT_TRUE(v.dispatch);
+}
+
+// Test 8: no intercept, so the whole tour counts and the leg is to the peer's
+// cell (3, 30 m), not to the tour cell nearest it (2, 20 m).
+TEST(InfoGate, WithoutAnInterceptTheWholeTourCounts) {
+  CellWorld w = world5(0);
+  w.commitSelf(7, CellStatus::COVERED);
+  MissingPeer p = onTour(w, 1, 3, {7, 2, 12});
+  PursuitPredictor::Config refuse = stillPeer();
+  refuse.max_horizon_sec = 1e-3;
+  ASSERT_FALSE(PursuitPredictor::predict(w, p.track, 0, refuse).valid());
+  const InfoGateVerdict v = evaluateInfoGate(w, {p}, 0, refuse, kCell30);
+  EXPECT_EQ(v.refused, "");
+  EXPECT_EQ(v.from_index, 0);
+  EXPECT_EQ(v.info_cell_ids, std::vector<int>({7}));
+  EXPECT_EQ(v.leg_mm, 30000);
+  EXPECT_FALSE(v.dispatch);
+  const InfoGateVerdict ctl = evaluateInfoGate(w, {p}, 0, stillPeer(), kCell30);
+  EXPECT_EQ(ctl.from_index, 1) << "control: with the intercept, 7 is behind it";
+  EXPECT_EQ(ctl.leg_mm, 20000);
+}
+
+// Test 9.
+TEST(InfoGate, AnEmptyTourFailsOpen) {
+  CellWorld w = world5(0);
+  const InfoGateVerdict v =
+      evaluateInfoGate(w, {onTour(w, 1, 2, {})}, 0, stillPeer(), kCell30);
+  EXPECT_TRUE(v.dispatch);
+  EXPECT_EQ(v.refused, "peer-tour-empty");
+  EXPECT_EQ(v.target, 1);
+  EXPECT_EQ(v.from_index, -1);
+}
+
+TEST(InfoGate, AnUnlocatedPeerWithoutAnInterceptFailsOpen) {
+  CellWorld w = world5(0);
+  MissingPeer p = onTour(w, 1, 2, {7});
+  p.cell = -1;
+  PursuitPredictor::Config refuse = stillPeer();
+  refuse.max_horizon_sec = 1e-3;
+  const InfoGateVerdict v = evaluateInfoGate(w, {p}, 0, refuse, kCell30);
+  EXPECT_TRUE(v.dispatch);
+  EXPECT_EQ(v.refused, "peer-position-unknown");
+}
+
+// Test 10, with its control.
+TEST(InfoGate, AFinishedPeerIsIgnored) {
+  CellWorld w = world5(0);
+  w.commitSelf(7, CellStatus::COVERED);
+  MissingPeer p = onTour(w, 1, 2, {2, 7});
+  ASSERT_TRUE(evaluateInfoGate(w, {p}, 0, stillPeer(), kCell30).dispatch)
+      << "control";
+  p.finished = true;
+  const InfoGateVerdict v = evaluateInfoGate(w, {p}, 0, stillPeer(), kCell30);
+  EXPECT_FALSE(v.dispatch);
+  EXPECT_EQ(v.refused, "");
+  EXPECT_EQ(v.target, -1);
+}
+
+// Test 11: the largest net wins, not the most cells. A (id 1) at cell 24 has
+// two useful cells (22, 23) at ~56.6 m; B (id 2) at cell 1 has one (6) at 10 m.
+TEST(InfoGate, TheLargestNetWinsNotTheMostCells) {
+  CellWorld w = world5(0);
+  for (int id : {6, 22, 23}) w.commitSelf(id, CellStatus::COVERED);
+  const long long leg_a = GlobalAllocator::costMm(w, 0, 24);
+  ASSERT_GT(leg_a, 50000);
+  ASSERT_LT(leg_a, 60000);
+  const InfoGateVerdict v = evaluateInfoGate(
+      w, {onTour(w, 1, 24, {24, 23, 22}), onTour(w, 2, 1, {1, 6})}, 0,
+      stillPeer(), kCell30);
+  EXPECT_TRUE(v.dispatch);
+  EXPECT_EQ(v.target, 2);
+  EXPECT_EQ(v.info_cells, 1);
+  EXPECT_EQ(v.net_mm, 20000);
+}
+
+TEST(InfoGate, AnEqualNetGoesToTheShorterLeg) {
+  // A (id 1, listed first): 2 cells at 40 m, net 20 m. B (id 2): 1 cell at
+  // 10 m, net 20 m.
+  CellWorld w = world5(0);
+  for (int id : {6, 9, 14}) w.commitSelf(id, CellStatus::COVERED);
+  const InfoGateVerdict v = evaluateInfoGate(
+      w, {onTour(w, 1, 4, {4, 9, 14}), onTour(w, 2, 1, {1, 6})}, 0,
+      stillPeer(), kCell30);
+  EXPECT_EQ(v.net_mm, 20000);
+  EXPECT_EQ(v.target, 2);
+  EXPECT_EQ(v.leg_mm, 10000);
+}
+
+/// An unpriced peer fails open only when no priced peer is worth the chase.
+/// (notes: info-gate-unpriced-peer)
+TEST(InfoGate, AnUnpricedPeerFailsOpenOnlyIfNoPricedPeerIsWorthIt) {
+  CellWorld w = world5(0);
+  w.commitSelf(7, CellStatus::COVERED);
+  const MissingPeer empty = onTour(w, 2, 3, {});
+  const InfoGateVerdict worth = evaluateInfoGate(
+      w, {empty, onTour(w, 1, 2, {2, 7})}, 0, stillPeer(), kCell30);
+  EXPECT_TRUE(worth.dispatch);
+  EXPECT_EQ(worth.target, 1);
+  EXPECT_EQ(worth.refused, "");
+  const InfoGateVerdict not_worth = evaluateInfoGate(
+      w, {empty, onTour(w, 1, 2, {2, 12})}, 0, stillPeer(), kCell30);
+  EXPECT_TRUE(not_worth.dispatch);
+  EXPECT_EQ(not_worth.target, 2);
+  EXPECT_EQ(not_worth.refused, "peer-tour-empty");
+}
+
+TEST(InfoGate, UnusableInputsFailOpen) {
+  CellWorld w = world5(0);
+  const std::vector<MissingPeer> m = {onTour(w, 1, 2, {2, 7})};
+  EXPECT_EQ(evaluateInfoGate(w, m, -1, stillPeer(), kCell30).refused,
+            "self-unlocatable");
+  EXPECT_EQ(evaluateInfoGate(w, {}, 0, stillPeer(), kCell30).refused,
+            "no-missing-peer-identified");
+  EXPECT_EQ(evaluateInfoGate(CellWorld{}, m, 0, stillPeer(), kCell30).refused,
+            "world-unconfigured");
+  MissingPeer wide = m[0];
+  wide.id = 32;
+  EXPECT_EQ(evaluateInfoGate(w, {wide}, 0, stillPeer(), kCell30).refused,
+            "peer-id-out-of-mask-range");
+}
+
+// Test 12: the shadow is pursuit's gate on the same inputs. The node makes one
+// evaluateReconnectGate call for both arms; what this pins is that the tour
+// PI adds to MissingPeer does not move the value gate.
+TEST(InfoGate, TheShadowIsTheValueGateOnTheSameInputs) {
+  CellWorld w = world5(0);
+  for (int id = 5; id <= 24; ++id) w.commitSelf(id, CellStatus::EXPLORING);
+  const GateVerdict bare =
+      evaluateReconnectGate(w, pair2Apart(0, 1), missing1(1, 1), alloc0());
+  const GateVerdict with_tour = evaluateReconnectGate(
+      w, pair2Apart(0, 1), {onTour(w, 1, 1, {1, 6, 11})}, alloc0());
+  ASSERT_EQ(bare.refused, "");
+  EXPECT_EQ(with_tour.dispatch, bare.dispatch);
+  EXPECT_EQ(with_tour.c_no_mm, bare.c_no_mm);
+  EXPECT_EQ(with_tour.c_re_mm, bare.c_re_mm);
+  EXPECT_EQ(with_tour.leg_mm, bare.leg_mm);
+  EXPECT_EQ(with_tour.leg_peer_id, bare.leg_peer_id);
+  EXPECT_EQ(with_tour.unshared_cells, bare.unshared_cells);
+  EXPECT_EQ(with_tour.refused, bare.refused);
+}
+
+// Test 13: the node refuses to start on any of these (it throws with the text).
+TEST(InfoGate, ConfigErrors) {
+  EXPECT_EQ(chaseGateConfigError("value", false, 30.0), "");
+  EXPECT_EQ(chaseGateConfigError("value", true, 30.0), "");
+  EXPECT_EQ(chaseGateConfigError("info", true, 30.0), "");
+  EXPECT_NE(chaseGateConfigError("info", false, 30.0), "");
+  EXPECT_NE(chaseGateConfigError("info", true, 0.0), "");
+  EXPECT_NE(chaseGateConfigError("info", true, -30.0), "");
+  EXPECT_NE(chaseGateConfigError("value", false, std::nan("")), "");
+  EXPECT_NE(chaseGateConfigError("Info", true, 30.0), "");
+  EXPECT_NE(chaseGateConfigError("", true, 30.0), "");
 }
