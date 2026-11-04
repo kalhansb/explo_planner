@@ -2660,9 +2660,11 @@ ExploPlannerNode::ExploPlannerNode()
   if (fleet_.configured) {
     // KeepLast(2): each beacon is full state, so a deeper queue only delivers
     // stale ones. Two, not one, so a beacon arriving during a planning pass
-    // survives until the copy-only callback runs.
+    // survives until the copy-only callback runs. Best effort: a reliable
+    // stream can wedge for good in a backlog burst (C1), and a lost beacon
+    // is replaced by the next one a second later.
     // (notes: ctor-teamworld-qos-keeplast-two)
-    auto qos = rclcpp::QoS(rclcpp::KeepLast(2)).reliable();
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(2)).best_effort();
     beacon_pub_ = create_publisher<explo_planner_msgs::msg::TeamBeacon>(
         beacon_pub_topic_, qos);
     auto on_beacon =

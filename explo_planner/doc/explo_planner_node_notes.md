@@ -6058,7 +6058,7 @@ with local receipt time, same clock discipline as claim expiry.
 
 ### ctor-teamworld-qos-keeplast-two
 
-**Why TeamWorld uses KeepLast(2)** — attached to `auto qos = rclcpp::QoS(rclcpp::KeepLast(2)).reliable();`
+**Why TeamWorld uses KeepLast(2)** — attached to `auto qos = rclcpp::QoS(rclcpp::KeepLast(2)).best_effort();`
 
 ```text
 KeepLast(2), not (8) like intents. Full state means an older message
@@ -6067,6 +6067,16 @@ right to merge stale censuses after the fresh one — work that changes
 nothing and delays the drain. Two, not one, so a message arriving while
 the executor is inside a planning pass is not dropped by the middleware
 before the copy-only callback ever runs.
+Best effort, not reliable (gen 42, C1). The emulator mirrors the source
+publisher's reliability on its relay, so a reliable beacon made the
+emulator -> planner hop a reliable DDS stream. In g40lad_n2_hybrid_seed17,
+g41rc_n2_rendezvous_seed2 and g42_n2_rdv300_rendezvous_seed2 that one
+stream died for the rest of the run during a 40-90 MB reconnect backlog
+flush, while the intents and maps from the same emulator still arrived:
+the receiver went deaf to the peer with the link up and the run censored.
+Best effort keeps no per-stream state to wedge. The radio model already
+relays the beacon best-effort (comms_sim_params best_effort_topics), and
+the callback and TeamCore already take reordered and missing beacons.
 ```
 
 ### ctor-teamworld-sim-clock-timer
