@@ -347,12 +347,12 @@ robot's coverage latch is first set, under either latching criterion
 or, for a robot that never latched, at run end from logRunEnd, just
 before run_end. One per robot per run.
 
-The census is FRESH from the planning_map in the 2D modes (the cached
-one is up to a census period old), else the cached per-cell
-observations. worst_cell / worst_u are CellWorld::perCellWorstUnknown
-on that census: the max unknown fraction over the cells not written
-off, -1 when a counted cell is unmeasured. Under cell_latch it is the
-value the latch tested.
+The census is FRESH from the planning_map when the census reads it
+(the 2D modes, and 3d under cell_latch; the cached one is up to a
+census period old), else the cached per-cell observations. worst_cell
+/ worst_u are CellWorld::perCellWorstUnknown on that census: the max
+unknown fraction over the cells not written off, -1 when a counted
+cell is unmeasured. Under cell_latch it is the value the latch tested.
 
 roi_unknown_fraction is the ROI value: the value the latch tested under
 latch, a fresh unknownFractionInRoi under cell_latch (whose latch tested
@@ -5482,14 +5482,17 @@ cell_census quantiles rather than guess them.
 ```text
 done_criterion=cell_latch (gen 41, R3-R6) latches when the worst cell
 not written off reads unknown <= done_unknown_fraction on a fresh
-census of the planning_map. It needs the cell world and a 2D planner
-(the census reads the planning_map), the planning_map coverage source,
-and done_unknown_fraction equal to the effective covered threshold
-(cell_covered_max_unknown_2d). Then "a list cell is finished" and "this
-robot stops" are the same 90%: a robot cannot stop while its own world
-still calls a cell unfinished, nor keep going on cells it already calls
-covered. A mismatch is FATAL, not a warning, because the run would
-measure a different rule from the one its manifest names.
+census of the planning_map. It needs the cell world, the planning_map
+subscription (use_planning_map), the planning_map coverage source, and
+done_unknown_fraction equal to the effective covered threshold
+(cell_covered_max_unknown_2d). Any planner mode qualifies: under
+cell_latch the 3d mode censuses the planning_map with the _2d pair
+too, so only the gain differs from the 2D modes (E6, clean-slate B5).
+Then "a list cell is finished" and "this robot stops" are the same
+90%: a robot cannot stop while its own world still calls a cell
+unfinished, nor keep going on cells it already calls covered. A
+mismatch is FATAL, not a warning, because the run would measure a
+different rule from the one its manifest names.
 ```
 
 ### teamworld-p2-switch-prereqs

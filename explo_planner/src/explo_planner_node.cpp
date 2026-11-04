@@ -676,6 +676,10 @@ private:
   // step metrics in every mode.
   std::string planner_mode_{"3d"};
   bool  planner_2d_ = false;
+  // The cell census reads the planning_map: in the 2D modes, and in 3d under
+  // done_criterion=cell_latch, whose latch reads that grid (E6, clean-slate
+  // B5). Otherwise the fused 3D map. Only the gain differs between modes.
+  bool  census_plan_map_ = false;
   // Smallest 8-connected 2D frontier component kept; smaller ones are speckle.
   int   grid_frontier_min_cells_ = 3;
   // The sensor model the 2d_raycast gain casts with (fov_* params).
@@ -1506,6 +1510,7 @@ ExploPlannerNode::ExploPlannerNode()
   }
   planner_2d_ = planner_mode_ != "3d";
   route_mode_ = planner_mode_ == "2d_route";
+  census_plan_map_ = planner_2d_ || done_criterion_ == "cell_latch";
   grid_frontier_min_cells_ =
       std::max(1, static_cast<int>(dp("grid_frontier_min_cells", 3)));
   if (planner_2d_) {
@@ -1982,9 +1987,9 @@ ExploPlannerNode::ExploPlannerNode()
     // (notes: cellworld-status-thresholds-hysteresis)
     ccw.covered_max_unknown   = dp("cell_covered_max_unknown", 0.15);
     ccw.exploring_min_unknown = dp("cell_exploring_min_unknown", 0.35);
-    // The 2D census reads the planning_map, which saturates where the 3D
-    // column measure has a floor, so it has its own calibration.
-    if (planner_2d_) {
+    // The planning_map census saturates where the 3D column measure has a
+    // floor, so it has its own calibration.
+    if (census_plan_map_) {
       ccw.covered_max_unknown   = dp("cell_covered_max_unknown_2d", 0.15);
       ccw.exploring_min_unknown = dp("cell_exploring_min_unknown_2d", 0.35);
     }
@@ -2026,6 +2031,8 @@ ExploPlannerNode::ExploPlannerNode()
     exp_log_->addParamBool("cell_world_enable", cell_world_enable_);
     if (cell_world_enable_) {
       exp_log_->addParamNum("cell_size_m", cell_world_.grid().cell_size_m);
+      exp_log_->addParamStr("cell_census_source",
+                            census_plan_map_ ? "planning_map" : "scovox");
       exp_log_->addParamNum("cell_covered_max_unknown",
                             cell_world_.config().covered_max_unknown);
       exp_log_->addParamNum("cell_exploring_min_unknown",
@@ -2047,19 +2054,21 @@ ExploPlannerNode::ExploPlannerNode()
     }
   }
   // R6: cell_latch stops at the per-cell threshold that finishes a cell, on the
-  // planning_map the 2D census reads. (notes: cell-latch-threshold-consistency)
+  // planning_map the census reads in every planner mode.
+  // (notes: cell-latch-threshold-consistency)
   if (done_criterion_ == "cell_latch") {
     const double cov_max = cell_world_enable_
         ? cell_world_.config().covered_max_unknown : -1.0;
-    if (!cell_world_enable_ || !planner_2d_ ||
+    if (!cell_world_enable_ || !use_planning_map_ ||
         done_coverage_source_ != "planning_map" ||
         std::abs(done_unknown_fraction_ - cov_max) > 1e-9) {
       RCLCPP_FATAL(get_logger(),
-          "done_criterion=cell_latch needs cell_world_enable=true (%s), a 2D "
-          "planner_mode (%s), done_coverage_source=planning_map (%s) and "
-          "done_unknown_fraction=%.6f equal to the effective "
-          "cell_covered_max_unknown(_2d)=%.6f.",
-          cell_world_enable_ ? "true" : "false", planner_mode_.c_str(),
+          "done_criterion=cell_latch needs cell_world_enable=true (%s), "
+          "use_planning_map=true (%s), done_coverage_source=planning_map (%s) "
+          "and done_unknown_fraction=%.6f equal to the effective "
+          "cell_covered_max_unknown_2d=%.6f.",
+          cell_world_enable_ ? "true" : "false",
+          use_planning_map_ ? "true" : "false",
           done_coverage_source_.c_str(), done_unknown_fraction_, cov_max);
       throw std::runtime_error("done_criterion=cell_latch: inconsistent "
                                "thresholds or sources");
@@ -4555,7 +4564,7 @@ void ExploPlannerNode::doPlan() {
         // rate limiter, so the cell's observation can be a full
         // cell_census_period_s old, and demoting on stale evidence is exactly
         // how a cell that HAS been cleared gets written off.
-        if (planner_2d_) {
+        if (census_plan_map_) {
           if (latest_plan_map_) {
             cell_world_.applyObservation(
                 censusFromPlanMap(*latest_plan_map_, cell_world_.grid()));
@@ -5236,8 +5245,8 @@ bool ExploPlannerNode::maybeLatchCoverageDone(double unk, const char* source) {
   return true;
 }
 
-// cell_stop at the latch or at run end, on a fresh census in the 2D modes.
-// (notes: cell-stop-snapshot)
+// cell_stop at the latch or at run end, on a fresh census of the planning_map
+// when the census reads it. (notes: cell-stop-snapshot)
 double ExploPlannerNode::logCellStop(const char* at,
                                      double roi_unknown_fraction,
                                      int* worst_id) {
@@ -5245,7 +5254,7 @@ double ExploPlannerNode::logCellStop(const char* at,
   if (!cell_world_.configured()) return -1.0;
   const int n = cell_world_.size();
   std::vector<CellWorld::CellObservation> obs;
-  if (planner_2d_ && latest_plan_map_) {
+  if (census_plan_map_ && latest_plan_map_) {
     obs = censusFromPlanMap(*latest_plan_map_, cell_world_.grid());
   } else {
     obs.reserve(static_cast<size_t>(n));
@@ -6679,10 +6688,10 @@ void ExploPlannerNode::updateCellWorld(double roi_unknown_fraction,
     return;
   last_cell_census_sec_ = t;
 
-  // The 2D modes census the planning_map; before one arrives the empty
-  // observation leaves every cell as it is.
+  // A planning_map census before the first map is the empty observation, which
+  // leaves every cell as it is.
   const int changed = cell_world_.applyObservation(
-      !planner_2d_ ? censusFromMap(*map_cache_, cell_world_.grid())
+      !census_plan_map_ ? censusFromMap(*map_cache_, cell_world_.grid())
       : latest_plan_map_
           ? censusFromPlanMap(*latest_plan_map_, cell_world_.grid())
           : std::vector<CellWorld::CellObservation>());

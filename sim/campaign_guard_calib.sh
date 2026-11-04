@@ -1007,12 +1007,15 @@ rg ABORT "a scovox cell under a planning_map campaign"        "$RG_ARM" done_cov
 RG_ENV="DONE_SOURCE=auto"
 rg "REFUSED(rc=2)" "DONE_SOURCE=auto fails up front"          "$RG_ARM"
 unset RG_ENV
-# done_criterion cell_latch: only a 2d mode on the planning_map census.
+# done_criterion cell_latch: any mode on the planning_map census (3d too, E6).
 RG_DC=cell_latch
 RG_ENV="PLANNER_MODE=2d_raycast"
 rg "REFUSED(rc=2)" "cell_latch on the scovox source fails up front" "$RG_ARM"
+unset RG_ENV
+rg "REFUSED(rc=2)" "cell_latch under 3d on the scovox source fails up front" "$RG_ARM"
 RG_ENV="DONE_SOURCE=planning_map"
-rg "REFUSED(rc=2)" "cell_latch under PLANNER_MODE=3d fails up front" "$RG_ARM"
+RG_EXTRA=$'done_coverage_source=planning_map'
+rg SKIP  "a 3d cell_latch cell resumes a 3d cell_latch campaign" "$RG_ARM" done_criterion cell_latch
 RG_ENV="PLANNER_MODE=2d_raycast DONE_SOURCE=planning_map"
 RG_EXTRA=$'planner_mode=2d_raycast\ndone_coverage_source=planning_map'
 rg SKIP  "a cell_latch cell resumes a cell_latch campaign"    "$RG_ARM" done_criterion cell_latch

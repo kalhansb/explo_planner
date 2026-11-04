@@ -876,8 +876,9 @@ fi
 # area in view, with the cell census on that grid under the yaml's cell_*_2d
 # pair, not CELL_COVERED_U / CELL_EXPLORING_U. 2d_route: 2d_raycast's grid,
 # each step served as a viewpoint route on goal_route (DESIGN_route_planner.md).
-# Every mode stops on the done latch DONE_CRITERION names; cell_latch needs a
-# 2d mode.
+# Every mode stops on the done latch DONE_CRITERION names. Under cell_latch 3d
+# censuses the planning_map with the cell_*_2d pair too, so only the gain
+# differs (E6).
 PLANNER_MODE="${PLANNER_MODE:-3d}"
 case "$PLANNER_MODE" in
   3d|2d_frontier|2d_raycast|2d_route) ;;
@@ -990,9 +991,9 @@ DONE_UNKNOWN="$(flt "${DONE_UNKNOWN:-0.64}")"
 # latch (default): a robot is finished the first tick its own fused ROI unknown
 # fraction reaches DONE_UNKNOWN, in any state, and never un-finishes; streak is
 # the old rule. cell_latch: the same latch on the worst census cell instead of
-# the ROI (every cell not written off must reach DONE_UNKNOWN), so it needs a
-# 2d mode and DONE_SOURCE=planning_map (checked below). Part of the endpoint:
-# same across arms. (notes: done-criterion-latch)
+# the ROI (every cell not written off must reach DONE_UNKNOWN), so it needs
+# DONE_SOURCE=planning_map (checked below). Part of the endpoint: same across
+# arms. (notes: done-criterion-latch)
 DONE_CRITERION="${DONE_CRITERION:-latch}"
 case "$DONE_CRITERION" in
   latch|streak|cell_latch) ;;
@@ -1011,15 +1012,11 @@ case "$DONE_SOURCE" in
   *) echo "FATAL: DONE_SOURCE='$DONE_SOURCE' is not scovox or planning_map." >&2
      exit 2 ;;
 esac
-# cell_latch reads the census of the planning_map grid, which only the 2d modes
-# keep; the node refuses it otherwise, after a whole bring-up.
-if [ "$DONE_CRITERION" = cell_latch ]; then
-  case "$PLANNER_MODE:$DONE_SOURCE" in
-    2d_frontier:planning_map|2d_raycast:planning_map|2d_route:planning_map) ;;
-    *) echo "FATAL: DONE_CRITERION=cell_latch needs PLANNER_MODE 2d_frontier, 2d_raycast or" >&2
-       echo "       2d_route and DONE_SOURCE=planning_map (got $PLANNER_MODE, $DONE_SOURCE)." >&2
-       exit 2 ;;
-  esac
+# cell_latch reads the census of the planning_map grid, which every mode keeps
+# under it; the node refuses another source, after a whole bring-up.
+if [ "$DONE_CRITERION" = cell_latch ] && [ "$DONE_SOURCE" != planning_map ]; then
+  echo "FATAL: DONE_CRITERION=cell_latch needs DONE_SOURCE=planning_map (got $DONE_SOURCE)." >&2
+  exit 2
 fi
 # The coverage-loops plan (DESIGN_coverage_loops.md), a 2d_route parameter.
 # none (default): the allocator's tours. A bare <name>.yaml resolves under the
@@ -1925,10 +1922,11 @@ MANIFEST="$OUTDIR/run_manifest.txt"
   echo "map_stream=$MAP_STREAM"
   # Absent: a manifest from before section 12.12, which ran admission.
   echo "transmission_model=$TX_MODEL"
-  # Absent: a manifest from before the 2D modes, which ran 3d. A 2D cell's
-  # cell_covered_max_unknown / cell_exploring_min_unknown above are not the
-  # ones its census used; cell_*_2d_in_params below and its events.jsonl
-  # params carry the effective pair.
+  # Absent: a manifest from before the 2D modes, which ran 3d. A 2D cell's,
+  # or a 3d cell_latch cell's, cell_covered_max_unknown /
+  # cell_exploring_min_unknown above are not the ones its census used;
+  # cell_*_2d_in_params below and its events.jsonl params (cell_census_source
+  # too) carry the effective pair.
   echo "planner_mode=$PLANNER_MODE"
   # The coverage-loops plan: the knob, the file the node loaded and its hash
   # (none, none, none for the allocator). Absent: a manifest from before the

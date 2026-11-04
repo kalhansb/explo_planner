@@ -396,16 +396,14 @@ case "$COVERAGE_PLAN_REQ" in
   *) log "ABORT: COVERAGE_PLAN='$COVERAGE_PLAN_REQ' is not none, a .yaml name or an absolute .yaml path."
      exit 2 ;;
 esac
-# cell_latch reads the planning_map census, which only the 2d modes keep.
+# cell_latch reads the planning_map census, which every mode keeps under it.
 case "$DONE_CRITERION" in
   latch|streak) ;;
   cell_latch)
-    case "$PLANNER_MODE_REQ:$DONE_SOURCE_REQ" in
-      2d_frontier:planning_map|2d_raycast:planning_map|2d_route:planning_map) ;;
-      *) log "ABORT: --done-criterion cell_latch needs PLANNER_MODE 2d_frontier, 2d_raycast or"
-         log "       2d_route and DONE_SOURCE=planning_map (got $PLANNER_MODE_REQ, $DONE_SOURCE_REQ)."
-         exit 2 ;;
-    esac ;;
+    if [ "$DONE_SOURCE_REQ" != planning_map ]; then
+      log "ABORT: --done-criterion cell_latch needs DONE_SOURCE=planning_map (got $DONE_SOURCE_REQ)."
+      exit 2
+    fi ;;
   *) log "ABORT: DONE_CRITERION='$DONE_CRITERION' is not latch, streak or cell_latch."; exit 2 ;;
 esac
 if [ "$COMMS_ON" = "0" ] && { [ "$TX_MODEL_REQ" != admission ] || \
