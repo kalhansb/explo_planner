@@ -727,6 +727,11 @@ private:
   int  plan_my_list_ = -1;
   bool plan_helping_ = false;
   int  plan_help_list_ = -1;
+  // E5 switches (clean-slate B4); both true is PH. coverage_home_wait gates
+  // the stand-still at home and the home goal, coverage_help_enable the help
+  // walk.
+  bool plan_home_wait_   = true;
+  bool plan_help_enable_ = true;
   std::vector<uint8_t> plan_cell_ev_;
   std::vector<uint8_t> plan_help_reached_;
 
@@ -2390,7 +2395,14 @@ ExploPlannerNode::ExploPlannerNode()
         plan_.lists.size(), plan_.lists[static_cast<size_t>(plan_my_list_)].size(),
         plan_.home_id, plan_.helps[static_cast<size_t>(plan_my_list_)]);
   }
+  // E5 (PLAN_gen41_ablations.md §3). Off, coverage_home_wait sends a robot
+  // with its walk done down the fallback walk, as before 1ccbbf5, and
+  // coverage_help_enable keeps planWalk on the own list. Inert without a plan.
+  plan_home_wait_   = dp("coverage_home_wait", true);
+  plan_help_enable_ = dp("coverage_help_enable", true);
   if (exp_log_) {
+    exp_log_->addParamBool("coverage_home_wait", plan_home_wait_);
+    exp_log_->addParamBool("coverage_help_enable", plan_help_enable_);
     exp_log_->addParamStr("coverage_plan_path", coverage_plan_path);
     if (plan_active_) {
       exp_log_->addParamNum("coverage_plan_version", plan_.version);
@@ -3764,12 +3776,12 @@ void ExploPlannerNode::doPlan() {
 
   // P with its list and help walked waits at home for the team's maps (the
   // reunion of CL line 58) until the metrics tick latches it: no map ingest
-  // or planning while it waits. A reopened cell refills the walk and sends it
+  // or planning while it waits (coverage_home_wait, E5). A reopened cell refills the walk and sends it
   // back out.
-  if (plan_active_ && have_home_ &&
+  if (plan_active_ && plan_home_wait_ && have_home_ &&
       (latest_pos_ - home_pos_).head<2>().norm() <= mission_home_tol_m_ &&
       planWalk(plan_, plan_my_list_, plan_helping_,
-               [this](int c) { return planCellFinished(c); })
+               [this](int c) { return planCellFinished(c); }, plan_help_enable_)
           .remaining.empty()) {
     if (route_active_) {
       abandonNavGoal("route-orphaned");
@@ -4116,7 +4128,8 @@ void ExploPlannerNode::doPlan() {
     // (CL P3); the solve and its logging stay. (notes: plan-walk-replaces-tour)
     if (plan_active_) {
       const PlanWalk w = planWalk(plan_, plan_my_list_, plan_helping_,
-                                  [this](int c) { return planCellFinished(c); });
+                                  [this](int c) { return planCellFinished(c); },
+                                  plan_help_enable_);
       plan_helping_   = w.helping;
       plan_help_list_ = w.help_list;
       tour = w.remaining;
@@ -4406,8 +4419,9 @@ void ExploPlannerNode::doPlan() {
       found = true;
     }
   }
-  // P with its list and help walked (no tier cell) drives home, not the walk.
-  const bool home_wait = alloc_ran && plan_active_ && step_F < 0;
+  // P with its list and help walked (no tier cell) drives home, not the walk,
+  // unless coverage_home_wait is off (E5).
+  const bool home_wait = plan_home_wait_ && alloc_ran && plan_active_ && step_F < 0;
   if (home_wait) {
     current_goal_ = CandidateViewpoint();
     current_goal_.position = home_pos_;

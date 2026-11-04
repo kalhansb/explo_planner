@@ -161,6 +161,18 @@ case "$ARM" in
   *) echo "FATAL: ARM='$ARM' is not off|pursuit|rendezvous|hybrid." >&2
      exit 2 ;;
 esac
+# The chase check (clean-slate B3): value (default, pursuit's gate) or info
+# (arm PI, DESIGN_pursuit_info.md), info on ARM=pursuit only, as the node
+# also refuses. (notes: chase-gate-knob)
+CHASE_GATE="${CHASE_GATE:-value}"
+case "$CHASE_GATE" in
+  value) ;;
+  info) [ "$ARM" = pursuit ] || {
+          echo "FATAL: CHASE_GATE=info is the PI arm and needs ARM=pursuit (got $ARM)." >&2
+          exit 2; } ;;
+  *) echo "FATAL: CHASE_GATE='$CHASE_GATE' is not value|info." >&2
+     exit 2 ;;
+esac
 _g34_bad=""
 [ -z "${RECONNECT_MODE:-}" ] || _g34_bad="$_g34_bad RECONNECT_MODE=$RECONNECT_MODE"
 [ "${EXPLOIT:-0}" = "0" ] || _g34_bad="$_g34_bad EXPLOIT=$EXPLOIT"
@@ -1023,6 +1035,22 @@ case "$COVERAGE_PLAN" in
   *) echo "FATAL: COVERAGE_PLAN='$COVERAGE_PLAN' is not none, a .yaml name or an absolute .yaml path." >&2
      exit 2 ;;
 esac
+# E5's switches (clean-slate B4, PLAN_gen41_ablations.md §3); 1 and 1 is PH.
+# COVERAGE_HOME_WAIT=0: a robot with its walk done takes the fallback walk, not
+# home. COVERAGE_HELP=0: no help walk. Either at 0 needs a plan, or the run
+# would be A under another arm's label. (notes: coverage-e5-knobs)
+COVERAGE_HOME_WAIT="${COVERAGE_HOME_WAIT:-1}"
+COVERAGE_HELP="${COVERAGE_HELP:-1}"
+for _kv in "COVERAGE_HOME_WAIT=$COVERAGE_HOME_WAIT" "COVERAGE_HELP=$COVERAGE_HELP"; do
+  case "${_kv#*=}" in
+    0|1) ;;
+    *) echo "FATAL: $_kv is not 0|1." >&2; exit 2 ;;
+  esac
+done
+if [ "$COVERAGE_PLAN" = none ] && [ "$COVERAGE_HOME_WAIT$COVERAGE_HELP" != 11 ]; then
+  echo "FATAL: COVERAGE_HOME_WAIT=$COVERAGE_HOME_WAIT COVERAGE_HELP=$COVERAGE_HELP need a COVERAGE_PLAN." >&2
+  exit 2
+fi
 OUTDIR="${OUTDIR:-/tmp/explo_sim_$(date +%Y%m%d_%H%M%S)}"
 # Own DDS domain, not 0: other ROS work on this box uses 0, and a second /clock
 # there corrupts every use_sim_time node. Children inherit it; export the same
@@ -1908,6 +1936,11 @@ MANIFEST="$OUTDIR/run_manifest.txt"
   echo "coverage_plan=$COVERAGE_PLAN"
   echo "coverage_plan_path=$COVERAGE_PLAN_PATH"
   echo "sha256_coverage_plan=$SHA256_COVERAGE_PLAN"
+  # E5's switches and the chase check (clean-slate B4, B3). Absent: a manifest
+  # from before them, which ran 1, 1 and value.
+  echo "coverage_home_wait=$COVERAGE_HOME_WAIT"
+  echo "coverage_help=$COVERAGE_HELP"
+  echo "chase_gate=$CHASE_GATE"
   echo
   echo "# --- held fixed ---"
   echo "relay_queue_max_bytes=$RELAY_QUEUE_BYTES"
@@ -2243,8 +2276,11 @@ for r in $ROBOTS; do
   # Coverage loops: the stored per-N cell lists replace the allocator's tours.
   # COVERAGE_PLAN=none passes nothing and the node keeps the allocator.
   if [ "$COVERAGE_PLAN" != none ]; then
-    EXTRA+=( -p coverage_plan_path:="$COVERAGE_PLAN_PATH" )
+    EXTRA+=( -p coverage_plan_path:="$COVERAGE_PLAN_PATH"
+             -p coverage_home_wait:="$([ "$COVERAGE_HOME_WAIT" = 1 ] && echo true || echo false)"
+             -p coverage_help_enable:="$([ "$COVERAGE_HELP" = 1 ] && echo true || echo false)" )
   fi
+  EXTRA+=( -p chase_gate:="$CHASE_GATE" )
   if [ "$COMMS" = "1" ]; then
     EXTRA+=( -p team_beacon_pub_topic:=exploration/team_beacon
              -p team_beacon_sub_topics:="$(peers_ros_array "$r" 'rx/' '/exploration/team_beacon')" )

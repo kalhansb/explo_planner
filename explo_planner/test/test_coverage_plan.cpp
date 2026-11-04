@@ -491,6 +491,47 @@ TEST(PlanWalk, HelpIsSticky) {
   EXPECT_FALSE(none.help_started_now);
 }
 
+// E5's help switch (clean-slate B4): with help off the own list is walked to its
+// end and then nothing is left; the control, help on, switches on the same set.
+TEST(PlanWalk, HelpOffStaysOnTheOwnList) {
+  CoveragePlan p;
+  ASSERT_NO_FATAL_FAILURE(loadPlan(2, &p));
+  const auto finished = [&](const Finished& done) {
+    return [&done](int c) { return done.count(c) > 0; };
+  };
+  const Finished jobs = jobsOf(p, 0);
+  ASSERT_TRUE(walk(p, 0, false, jobs).helping) << "control: help on switches";
+
+  PlanWalk w = planWalk(p, 0, false, finished(jobs), false);
+  EXPECT_FALSE(w.helping);
+  EXPECT_FALSE(w.help_started_now);
+  EXPECT_EQ(w.help_list, -1);
+  EXPECT_EQ(w.help_target_cell, -1);
+  EXPECT_EQ(w.remaining, (std::vector<int>{12}));   // only home is left
+  EXPECT_EQ(w.route_cells, p.lists[0]);
+
+  Finished all = jobs;
+  all.insert(12);
+  w = planWalk(p, 0, false, finished(all), false);
+  EXPECT_FALSE(w.helping);
+  EXPECT_TRUE(w.remaining.empty()) << "walk done: home wait or the fallback walk";
+
+  // Help off before the list is done is the same walk as help on.
+  const Finished some{17, 21};
+  EXPECT_EQ(planWalk(p, 0, false, finished(some), false).remaining,
+            walk(p, 0, false, some).remaining);
+}
+
+// A caller's sticky helping bit cannot turn help on when the switch is off.
+TEST(PlanWalk, HelpOffOverridesAStickyHelpingBit) {
+  CoveragePlan p;
+  ASSERT_NO_FATAL_FAILURE(loadPlan(2, &p));
+  ASSERT_TRUE(walk(p, 1, true, {}).helping) << "control: the bit is sticky";
+  const PlanWalk w = planWalk(p, 1, true, [](int) { return false; }, false);
+  EXPECT_FALSE(w.helping);
+  EXPECT_EQ(w.remaining, p.lists[1]);
+}
+
 // Spec §7.2: each owner list's helper heads for the owner's last cell before home.
 TEST(PlanWalk, HelpTargetCellPerTeamSize) {
   const std::vector<std::vector<int>> target{{16, 8}, {0, 6, 18}, {6, 8, 16, 18}};

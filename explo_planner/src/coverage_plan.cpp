@@ -322,15 +322,15 @@ int planListOf(const CoveragePlan& p, const std::string& robot) {
 }
 
 PlanWalk planWalk(const CoveragePlan& p, int my_list, bool helping_in,
-                  const std::function<bool(int)>& finished) {
+                  const std::function<bool(int)>& finished, bool help_enable) {
   PlanWalk w;
   const int n = static_cast<int>(p.lists.size());
   if (my_list < 0 || my_list >= n) return w;
   const std::vector<int>& own = p.lists[my_list];
 
   // Home ends every list but does not hold the switch: it is everyone's.
-  w.helping = helping_in;
-  if (!w.helping) {
+  w.helping = helping_in && help_enable;
+  if (!w.helping && help_enable) {
     w.helping = true;
     for (size_t i = 0; i + 1 < own.size(); ++i) {
       if (!finished(own[i])) {

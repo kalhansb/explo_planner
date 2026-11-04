@@ -1540,6 +1540,37 @@ that name being made real. Both planners now read this topic; neither reads
 the other's.
 ```
 
+### chase-gate-knob
+
+**The chase check knob** — attached to `CHASE_GATE="${CHASE_GATE:-value}"` (line )
+
+```text
+Clean-slate B3 (~/hmr_campaign/DESIGN_pursuit_info.md). value is
+pursuit's gate (evaluateReconnectGate, priced per robot since B7); info
+is arm PI: chase when the finished cells on the missing teammate's
+remaining route, which it does not know are finished, save more driving
+(30 m a cell, info_cell_value_m) than the drive to the intercept. PI is
+the pursuit arm with only the check changed, so info is refused on any
+other arm here and in the node. Always passed as chase_gate, so every
+run's params carry it; written to the manifest as chase_gate.
+```
+
+### coverage-e5-knobs
+
+**E5's two switches** — attached to `COVERAGE_HOME_WAIT="${COVERAGE_HOME_WAIT:-1}"` (line )
+
+```text
+Clean-slate B4 (PLAN_gen41_ablations.md section 3): PH is lists, then
+help, then a wait at home. COVERAGE_HOME_WAIT=0 drops the stand-still at
+home and the home goal (1ccbbf5): a robot whose walk is done takes the
+single-goal fallback walk, as before that commit. COVERAGE_HELP=0 keeps
+planWalk on the robot's own list. The plan file is unchanged either way,
+so its sha is too. Either at 0 without a plan is refused: the node would
+ignore it and the run would be A under another arm's label. Passed only
+with a plan; the manifest always says coverage_home_wait and
+coverage_help.
+```
+
 ### provenance-logging
 
 **Per-square provenance knob** — attached to `PROV="${PROV:-1}"` (line 892)

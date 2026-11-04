@@ -66,7 +66,10 @@ struct PlanWalk {
 /// walk helps[my]'s list backwards from its last non-home cell, then home.
 /// Home is last in both walks. finished(c) is COVERED or COVERED_BY_OTHERS,
 /// write-offs included. An out-of-range my_list gives an empty walk.
+/// help_enable false (E5's L and LW arms, clean-slate B4) never switches to
+/// help: the walk stays on the own list to its end.
 PlanWalk planWalk(const CoveragePlan& p, int my_list, bool helping_in,
-                  const std::function<bool(int)>& finished);
+                  const std::function<bool(int)>& finished,
+                  bool help_enable = true);
 
 }  // namespace explo_planner
