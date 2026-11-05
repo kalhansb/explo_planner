@@ -1108,6 +1108,9 @@ private:
   long long beacons_received_ = 0;
   long long beacons_superseded_ = 0;
   long long beacons_rejected_ = 0;
+  // Intents stay reliable; counted so a stall of that stream shows (C1).
+  long long intents_sent_ = 0;
+  long long intents_received_ = 0;
   long long cell_merges_refused_ = 0;
 
   // Map-exchange progress (Q51), by fleet id, from the fusion counters: the
@@ -2623,7 +2626,10 @@ ExploPlannerNode::ExploPlannerNode()
           // in every arm and whether or not coordination consumes it, so it is
           // where peer_seen / peer_lost belief is maintained from. Self-echo is
           // filtered here as onIntent does it internally.
-          if (msg->robot_id != robot_name_) expPeerHeard(msg->robot_id);
+          if (msg->robot_id != robot_name_) {
+            ++intents_received_;
+            expPeerHeard(msg->robot_id);
+          }
           // Proximity guard: the peer's advertised live pose (refreshed by
           // its 1 Hz heartbeat). Coarse but always available in multi-robot
           // runs; the dedicated pose topics below refine it when configured.
@@ -5337,6 +5343,7 @@ void ExploPlannerNode::noteMapSize(double t_sim_sec, double voxels) {
 void ExploPlannerNode::publishIntent() {
   stampMapInfo();
   intent_pub_->publish(current_intent_msg_);
+  ++intents_sent_;
 }
 
 void ExploPlannerNode::stampMapInfo() {
@@ -5983,6 +5990,8 @@ void ExploPlannerNode::logRunEnd(const char* reason) {
   e.mechanism_counts["beacons_received"]    = beacons_received_;
   e.mechanism_counts["beacons_superseded"]  = beacons_superseded_;
   e.mechanism_counts["beacons_rejected"]    = beacons_rejected_;
+  e.mechanism_counts["intents_sent"]        = intents_sent_;
+  e.mechanism_counts["intents_received"]    = intents_received_;
   e.mechanism_counts["cell_merges_refused"] = cell_merges_refused_;
   e.mechanism_counts["leg_legs"]            = leg_.legs();
   e.mechanism_counts["leg_starts"]          = leg_.starts();
