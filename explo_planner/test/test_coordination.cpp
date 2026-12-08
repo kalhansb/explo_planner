@@ -892,3 +892,28 @@ TEST(Coordination, BarrierIgnoresGracedClaims) {
   EXPECT_EQ(c.firstUnstagedExploitPeer(7u, at(105.0)), nullptr);
   EXPECT_EQ(c.activePeerCount(), 1u);
 }
+
+// Helper role: firstLiveExploitClaim returns a peer's exploit claim (its
+// target_id names the trunk the exploiter is working), skips exploration and
+// presence claims, and drops a claim once its receipt-time TTL has passed even
+// when prune() has not run.
+TEST(Coordination, FirstLiveExploitClaimFindsExploiter) {
+  Coordination c(true, "bunker");
+  EXPECT_EQ(c.firstLiveExploitClaim(at(100.0)), nullptr);
+
+  // An exploration claim alone is not an exploiter.
+  c.onIntent(makeIntent("go1", 5.0f, 5.0f, 6.0f, 5.0f, 100.0, 5.0f, 8.0f),
+             at(100.0));
+  EXPECT_EQ(c.firstLiveExploitClaim(at(101.0)), nullptr);
+
+  c.injectClaimForTest(exploitClaim("curt", /*target_id=*/4, 18.3f, 17.9f,
+                                    15.0f, 15.0f, /*staged=*/false,
+                                    /*expiry_sec=*/105.0));
+  const auto* ex = c.firstLiveExploitClaim(at(101.0));
+  ASSERT_NE(ex, nullptr);
+  EXPECT_EQ(ex->robot_id, "curt");
+  EXPECT_EQ(ex->target_id, 4u);
+
+  // Past its TTL, with no prune(): no longer live.
+  EXPECT_EQ(c.firstLiveExploitClaim(at(105.5)), nullptr);
+}

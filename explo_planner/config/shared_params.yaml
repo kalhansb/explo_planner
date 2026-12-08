@@ -686,5 +686,24 @@
     # 300 = one worst-case failed hop + 120 s to re-select and reach another
     # angle; two consecutive failed hops on the same trunk still give up.
     exploit_target_timeout_sec: 300.0
+
+    # Exploitation role, per robot (set it in the robot's own block).
+    #   exploiter — claims vantages; its clear-LoS dwells count toward the team
+    #               quota. The number of exploiters decides how each ring is
+    #               split: a single exploiter takes every vantage itself.
+    #   helper    — takes part in the exploit phase without being part of the
+    #               ring: follows the trunk an exploiter is working (read off
+    #               that exploiter's claim), parks at a station beside it facing
+    #               the trunk, and adds its lidar view to the shared map. It
+    #               never claims a vantage, never dwells, never counts toward
+    #               the quota and never holds the dwell-sync barrier. The
+    #               station is a gap angle midway between two vantages,
+    #               helper_standoff_m from the bark: at 7.5 m it stays ~7 m from
+    #               every vantage, outside the proximity hold (5 m). With no
+    #               live exploiter claim for helper_wait_timeout_sec it closes
+    #               its remaining targets and leaves the exploit phase.
+    exploit_role: "exploiter"
+    helper_standoff_m: 7.5
+    helper_wait_timeout_sec: 180.0
     target_dedup_radius_m: 1.5      # re-reported trees within this are ignored
     vantage_visited_tol_m: 0.75     # proximity that counts a vantage "dwelled"

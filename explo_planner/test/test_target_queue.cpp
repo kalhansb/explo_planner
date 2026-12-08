@@ -256,3 +256,38 @@ TEST(TargetQueue, DeactivateWithNoActiveTargetIsSafe) {
   EXPECT_EQ(q.pendingCount(), 1u);
   EXPECT_NE(q.activate(), nullptr);
 }
+
+// Helper role: activateId makes a chosen target ACTIVE, demoting (not closing)
+// a different active one, and refuses unknown and DONE ids without disturbing
+// the current active target.
+TEST(TargetQueue, ActivateIdFollowsChosenTarget) {
+  TargetQueue q;
+  ASSERT_TRUE(q.ingest(1, P(0, 0), 0.3f, 0.0f, kDedup));
+  ASSERT_TRUE(q.ingest(2, P(10, 0), 0.3f, 0.0f, kDedup));
+  ASSERT_TRUE(q.ingest(3, P(0, 10), 0.3f, 0.0f, kDedup));
+
+  Target* t = q.activateId(2);
+  ASSERT_NE(t, nullptr);
+  EXPECT_EQ(t->id, 2u);
+  EXPECT_EQ(q.active()->id, 2u);
+
+  // Same id again: no change.
+  EXPECT_EQ(q.activateId(2), t);
+
+  // Switch to 3: 2 goes back to PENDING, not DONE.
+  t = q.activateId(3);
+  ASSERT_NE(t, nullptr);
+  EXPECT_EQ(q.active()->id, 3u);
+  EXPECT_EQ(q.pendingCount(), 3u);
+
+  // Unknown id: nullptr, 3 stays active.
+  EXPECT_EQ(q.activateId(99), nullptr);
+  EXPECT_EQ(q.active()->id, 3u);
+
+  // DONE id: nullptr, nothing active is changed.
+  q.markActiveDone();                 // 3 -> DONE
+  ASSERT_NE(q.activateId(1), nullptr);
+  EXPECT_EQ(q.activateId(3), nullptr);
+  EXPECT_EQ(q.active()->id, 1u);
+  EXPECT_EQ(q.pendingCount(), 2u);
+}

@@ -298,6 +298,9 @@ other yields (cancel, brake-hold, resume).
 | `exploit_dwell_sync_enabled` | bool | `true` | Dwell clocks on one trunk start only once every claimant is `staged`, so captures are simultaneous. |
 | `exploit_dwell_sync_max_wait_sec` | double | `0.0` | Give up that wait this long after arrival (s). `0` = wait; a dead peer's claim lapses on the TTL, so the wait cannot hang. |
 | `exploit_target_timeout_sec` | double | `300.0` | Time on a trunk since its last progress (approach reached or dwell done), in s; then it closes PARTIAL. Keep above `nav_max_timeout_sec`. `≤ 0` disables. |
+| `exploit_role` | string | `exploiter` | `exploiter`: claims vantages and its clear-LoS dwells count toward the team quota, so the number of exploiters decides how each ring is split. `helper`: follows the trunk an exploiter is working, parks at a station beside it and never claims a vantage, dwells or counts toward the quota. |
+| `helper_standoff_m` | double | `7.5` | Helper only. Station distance from the bark (m), at the gap angles midway between vantages. 7.5 keeps it ~7 m from every vantage of a 3-vantage, 2.5 m ring, outside the proximity hold. |
+| `helper_wait_timeout_sec` | double | `180.0` | Helper only. With no live exploiter claim for this long (s), close the remaining targets and leave the exploit phase. `≤ 0` waits indefinitely. |
 | `target_dedup_radius_m` | double | `1.5` (C++ `0.0`) | Re-reported trees within this (m) merge into the existing target. Same-id dedup always applies. |
 | `publish_refinement_regions` | bool | `true` | Relay targets to the mapper as fine-TSDF regions. |
 | `fine_region_radius_m` | double | `0.5` | Region radius added around the trunk (m). |

@@ -286,6 +286,15 @@ private:
   void onPeerExploitIntent(const explo_planner_msgs::msg::RobotIntent& msg);
   void doExploitPlan();
   void doExploitDwell();
+  // exploit_role == "helper": follow the trunk an exploiter is working and park
+  // at a station beside it. Called from the top of doExploitPlan; never claims
+  // a vantage, never dwells, never counts toward the quota.
+  void doHelperPlan();
+  // Pick the helper station for `tgt` (see doHelperPlan). Returns false when no
+  // gap angle passes the ROI / free / clearance / reachability checks.
+  bool selectHelperStation(const Target& tgt, const Eigen::Vector3f& robot_pos,
+                           CandidateViewpoint& out, bool& los_clear,
+                           float& cost);
   // The three peer-claim rules of the vantage filter (same-target exploit
   // claim = unconditional veto; other claim shapes = distance contest; parked
   // staged peer = position contest), extracted so doExploitPlan's candidate
@@ -324,7 +333,10 @@ private:
   // Publish current_goal_ as the active EXPLOIT goal (+ MinPos intent) and arm
   // the NAVIGATE smart-timeout for the hop from robot_pos. Shared by the vantage
   // and approach paths of doExploitPlan so they stay in lock-step.
-  void startExploitNavigate(const Eigen::Vector3f& robot_pos);
+  // publish_exploit_intent=false is the helper's hop: no exploit claim, so it
+  // can neither veto an exploiter's vantage nor hold its dwell-sync barrier.
+  void startExploitNavigate(const Eigen::Vector3f& robot_pos,
+                            bool publish_exploit_intent = true);
 
   // PLAN helpers. The cell classification + ROI unknown-fraction math is pure
   // (see plan_map_query.hpp); these members are thin wrappers that supply the
@@ -613,6 +625,31 @@ private:
   // bound cannot distinguish a distant teammate from a wedged one, and 60 s
   // abandoned one that needed 111 s to cross the plot.
   double exploit_dwell_sync_max_wait_sec_ = 0.0;
+  // Exploitation role. "exploiter" (default): today's behaviour; exploiters
+  // share each ring and their clear-LoS dwells make up the team quota, so the
+  // NUMBER of exploiters decides how the vantages are split (one exploiter
+  // takes all of them). "helper": takes part in the exploit phase without
+  // claiming vantages (see doHelperPlan).
+  bool   exploit_helper_ = false;
+  // Helper station: the gap angles midway between adjacent vantages, at trunk
+  // radius + helper_standoff_m. At 7.5 m (3-vantage ring, 2.5 m vantage
+  // standoff) every station stays ~7 m from every vantage, outside the
+  // proximity guard's 5 m hold / 6 m resume, so the helper never brakes the
+  // exploiter while it circles the trunk.
+  double helper_standoff_m_ = 7.5;
+  // Helper give-up: with no live exploiter claim for this long, the helper
+  // closes its remaining targets and leaves the exploit phase.
+  double helper_wait_timeout_sec_ = 180.0;
+  // Helper bookkeeping: the station it is driving to / parked at, and when the
+  // current stretch without a live exploiter claim began (< 0 = none).
+  bool   helper_station_valid_ = false;
+  uint32_t helper_station_target_id_ = 0;
+  CandidateViewpoint helper_station_;
+  double helper_no_exploiter_since_sec_ = -1.0;
+  // Station searches flood the whole cost grid; while none passes, retry at
+  // most every kHelperSearchPeriodSec rather than on every 10 Hz tick.
+  double helper_next_search_sec_ = 0.0;
+  static constexpr double kHelperSearchPeriodSec = 2.0;
   // Fine-TSDF region relay. When true, every ingested TreeTarget is registered
   // as a RefinementRegion on this robot's scovox_node the moment it arrives
   // (target release == exploitation-phase start) and unregistered when
@@ -1434,6 +1471,24 @@ ExploPlannerNode::ExploPlannerNode()
   exploit_dwell_sync_enabled_ = dp("exploit_dwell_sync_enabled", true);
   exploit_dwell_sync_max_wait_sec_ =
       dp("exploit_dwell_sync_max_wait_sec", 0.0);
+  {
+    const std::string role = dp("exploit_role", std::string("exploiter"));
+    if (role == "helper") {
+      exploit_helper_ = true;
+    } else if (role != "exploiter") {
+      RCLCPP_WARN(get_logger(),
+          "exploit_role '%s' is not 'exploiter' or 'helper' -> exploiter.",
+          role.c_str());
+    }
+  }
+  helper_standoff_m_       = dp("helper_standoff_m", 7.5);
+  helper_wait_timeout_sec_ = dp("helper_wait_timeout_sec", 180.0);
+  if (exploit_helper_) {
+    RCLCPP_INFO(get_logger(),
+        "Exploitation role: HELPER (no vantage claims, no quota credit; "
+        "station %.1f m from the bark, gives up after %.0fs without an "
+        "exploiter).", helper_standoff_m_, helper_wait_timeout_sec_);
+  }
   std::string targets_topic = dp("targets_topic",
                                  std::string("/exploration/targets"));
   // Fine-TSDF region relay (see the member comments). The default topic is
@@ -4606,7 +4661,8 @@ float ExploPlannerNode::exploitZAt(float x, float y) const {
   return std::clamp(z, eff_roi_min_z_, eff_roi_max_z_);
 }
 
-void ExploPlannerNode::startExploitNavigate(const Eigen::Vector3f& robot_pos) {
+void ExploPlannerNode::startExploitNavigate(const Eigen::Vector3f& robot_pos,
+                                            bool publish_exploit_intent) {
   publishGoal(current_goal_);
 
   // Publish the goal as an exploit intent: peers on the same trunk consult it
@@ -4614,7 +4670,7 @@ void ExploPlannerNode::startExploitNavigate(const Eigen::Vector3f& robot_pos) {
   // angle, and the dwelled_mask carries this robot's clear-LoS credit for the
   // team quota. claim_radius_m ships the per-vantage disc so the claim's
   // stored radius matches its exploit semantics.
-  if (intent_pub_ && coord_) {
+  if (publish_exploit_intent && intent_pub_ && coord_) {
     const Target* t = target_queue_.active();
     current_intent_msg_ = coord_->buildIntent(
         current_goal_, robot_pos, this->now(),
@@ -4803,6 +4859,10 @@ bool ExploPlannerNode::holdDwelledVantage(
 }
 
 void ExploPlannerNode::doExploitPlan() {
+  if (exploit_helper_) {
+    doHelperPlan();
+    return;
+  }
   auto plan_start = this->now();
 
   // NOTE the ordering here: target bookkeeping, the team-quota merge and the
@@ -5178,6 +5238,262 @@ void ExploPlannerNode::doExploitPlan() {
 
   publishCandidateViz(vantages);
   startExploitNavigate(robot_pos);
+}
+
+// ==================================================================
+// Helper role (exploit_role: helper)
+// ==================================================================
+//
+// A helper takes part in the exploit phase without being part of the ring:
+//
+//   * It never publishes an exploit claim. Its only intent is the presence
+//     beacon (a 0.01 m disc), so it cannot veto an exploiter's vantage
+//     (vantageVetoedByPeers), hold its dwell-sync barrier
+//     (firstUnstagedExploitPeer) or add to the quota (peerDwellUnion). The team
+//     quota is therefore made up by the exploiters alone, and the number of
+//     exploiters decides how each ring is split: one exploiter takes every
+//     vantage.
+//   * It follows the trunk an exploiter is working, read off that exploiter's
+//     live exploit claim, and parks at a station beside it: a gap angle midway
+//     between two adjacent vantages, helper_standoff_m from the bark, facing
+//     the trunk. From there its lidar maps the trunk from another side while
+//     staying out of the proximity guard's range of every vantage.
+//   * It closes a trunk when the exploiters' dwell credit completes it (the
+//     same merge every robot runs), and leaves the exploit phase after
+//     helper_wait_timeout_sec without any live exploiter claim.
+//
+// Its hops are approach hops (current_is_approach_): arrival returns to
+// EXPLOIT_PLAN, so the helper never enters EXPLOIT_DWELL and none of the
+// vantage yield / dwell / hold machinery runs for it.
+
+bool ExploPlannerNode::selectHelperStation(const Target& tgt,
+                                           const Eigen::Vector3f& robot_pos,
+                                           CandidateViewpoint& out,
+                                           bool& los_clear, float& cost) {
+  const auto& vc = vantage_planner_->config();
+  const int n = std::max(vc.n_vantages, 1);
+  const float step = 2.0f * static_cast<float>(M_PI) / static_cast<float>(n);
+  const float d =
+      std::max(tgt.radius, 0.0f) + static_cast<float>(helper_standoff_m_);
+
+  // Reachability and path cost from the planning map when there is one, as in
+  // doExploitPlan (unbounded flood: the trunk may be across the plot).
+  bool have_cost = false;
+  if (latest_plan_map_) {
+    ensureCostGridBuilt();
+    cost_grid_->floodFrom(robot_pos, /*radius_cap_m (unbounded)=*/0.0f,
+                          robot_clear_m_);
+    // The grid now holds this flood; neither cached flood describes it.
+    exploit_flood_valid_ = false;
+    plan_flood_valid_    = false;
+    constexpr size_t kMinReachedForFilter = 10;
+    have_cost = cost_grid_->reachedCellCount() >= kMinReachedForFilter;
+  }
+
+  bool found = false;
+  for (int i = 0; i < n; ++i) {
+    const float th =
+        vc.start_angle_rad + (static_cast<float>(i) + 0.5f) * step;
+    Eigen::Vector3f p(tgt.center.x() + d * std::cos(th),
+                      tgt.center.y() + d * std::sin(th), vc.robot_z);
+    // The station's z only sets the LoS sightline. With no ground under it the
+    // station is still drivable (nav2 is 2D); it just cannot claim a clear view.
+    bool ground_ok = true;
+    if (terrain_relative_z_) {
+      const float z = exploitZAt(p.x(), p.y());
+      if (std::isfinite(z)) {
+        p.z() = z;
+      } else {
+        p.z() = robot_pos.z();
+        ground_ok = false;
+      }
+    }
+    if (!inRoi(p)) continue;
+    if (latest_plan_map_ && !isCellFree(p)) continue;
+    if (latest_plan_map_ && cost_model_.clearance_m > 0.0f &&
+        cost_grid_->inClearanceZone(p)) continue;
+    float c;
+    if (have_cost) {
+      if (!cost_grid_->reachable(p)) continue;
+      c = cost_grid_->costTo(p);
+    } else {
+      c = (p - robot_pos).head<2>().norm();
+    }
+    if (failed_goals_.isNear(p, static_cast<double>(vantage_visited_tol_m_)))
+      continue;
+    const bool los = ground_ok && map_cache_ &&
+        vantage_planner_->lineOfSightClear(p, tgt.center, tgt.radius,
+                                           *map_cache_);
+    // A clear view of the trunk first (that view is the helper's purpose),
+    // then the cheaper drive.
+    if (!found || (los && !los_clear) || (los == los_clear && c < cost)) {
+      found = true;
+      los_clear = los;
+      cost = c;
+      out = CandidateViewpoint{};
+      out.position = p;
+      out.yaw = std::atan2(tgt.center.y() - p.y(), tgt.center.x() - p.x());
+    }
+  }
+  return found;
+}
+
+void ExploPlannerNode::doHelperPlan() {
+  const auto now = this->now();
+  const double now_s = now.seconds();
+
+  // The helper's only claim is the presence beacon. Replace anything else
+  // still beating (an exploration claim carries a fov-range disc that could
+  // cover a whole ring and make an exploiter yield vantages to us).
+  auto ensurePresence = [this]() {
+    if (!have_active_intent_ || current_intent_msg_.exploit ||
+        current_intent_msg_.claim_radius_m > kPresenceClaimRadiusM) {
+      publishPresenceIntent();
+    }
+  };
+
+  if (coord_) coord_->prune(now);
+  const auto* ex = (coord_ && coord_->enabled())
+                       ? coord_->firstLiveExploitClaim(now)
+                       : nullptr;
+
+  if (!ex) {
+    if (helper_no_exploiter_since_sec_ < 0.0)
+      helper_no_exploiter_since_sec_ = now_s;
+    const double idle = now_s - helper_no_exploiter_since_sec_;
+    if (helper_wait_timeout_sec_ > 0.0 && idle >= helper_wait_timeout_sec_) {
+      RCLCPP_INFO(get_logger(),
+          "Helper: no exploiter claim for %.0fs -> closing %zu remaining "
+          "target(s) and leaving EXPLOIT.",
+          idle, target_queue_.pendingCount());
+      while (Target* t = target_queue_.activate()) {
+        if (region_pub_) {
+          publishRefinementRegion(t->id, t->center, t->radius,
+                                  /*remove=*/true);
+        }
+        target_queue_.markActiveDone();
+      }
+      helper_station_valid_ = false;
+      helper_no_exploiter_since_sec_ = -1.0;
+      exploit_target_timing_ = false;
+      current_is_approach_ = false;
+      phase_ = Phase::EXPLORE;
+      transitionTo(State::PLAN);
+      return;
+    }
+    ensurePresence();
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Helper: waiting for an exploiter's claim (%.0fs / %.0fs).",
+        idle, helper_wait_timeout_sec_);
+    return;
+  }
+  helper_no_exploiter_since_sec_ = -1.0;
+
+  Target* tgt = target_queue_.activateId(ex->target_id);
+  if (!tgt) {
+    // Not ingested here yet (ordering race) or already closed here.
+    ensurePresence();
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Helper: exploiter '%s' is on target %u, which is not open here; "
+        "waiting.", ex->robot_id.c_str(), ex->target_id);
+    return;
+  }
+  if (helper_station_valid_ && helper_station_target_id_ != tgt->id) {
+    helper_station_valid_ = false;
+  }
+
+  // The exploiters' clear-LoS credit closes the trunk here too.
+  {
+    const auto vantages =
+        vantage_planner_->generateVantages(tgt->center, tgt->radius);
+    std::vector<Eigen::Vector3f> ring;
+    ring.reserve(vantages.size());
+    for (const auto& v : vantages) ring.push_back(v.position);
+    const uint32_t peer_mask = coord_->peerDwellUnion(tgt->id);
+    if (peer_mask != 0u) target_queue_.mergePeerDwells(tgt->id, peer_mask, ring);
+  }
+  if (tgt->clear_los_dwells >= min_vantages_required_) {
+    helper_station_valid_ = false;
+    finishActiveTarget(/*success=*/true);
+    return;
+  }
+
+  const auto robot_pos = latest_pos_;
+  if (helper_station_valid_) {
+    const float dx = robot_pos.x() - helper_station_.position.x();
+    const float dy = robot_pos.y() - helper_station_.position.y();
+    if (dx * dx + dy * dy <= goal_xy_tol_ * goal_xy_tol_) {
+      ensurePresence();
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
+          "Helper: parked beside target %u for '%s' (%d/%d clear-LoS "
+          "dwells).",
+          tgt->id, ex->robot_id.c_str(), tgt->clear_los_dwells,
+          min_vantages_required_);
+      return;
+    }
+  }
+
+  if (now_s < helper_next_search_sec_) return;
+  helper_next_search_sec_ = now_s + kHelperSearchPeriodSec;
+
+  if (!loadLatestMap()) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Helper: no usable fused map (%s); retrying.", mapStatusStr().c_str());
+    return;
+  }
+  if (use_planning_map_ && !latest_plan_map_) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Helper: no planning_map yet; waiting before choosing a station.");
+    return;
+  }
+  failed_goals_.prune(now_s, failed_goal_ttl_sec_);
+
+  CandidateViewpoint station;
+  bool los = false;
+  float cost = 0.0f;
+  if (!selectHelperStation(*tgt, robot_pos, station, los, cost)) {
+    helper_station_valid_ = false;
+    ensurePresence();
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Helper: no station beside target %u passes ROI / free / reachable "
+        "checks; staying put.", tgt->id);
+    return;
+  }
+
+  helper_station_ = station;
+  helper_station_valid_ = true;
+  helper_station_target_id_ = tgt->id;
+
+  current_goal_ = station;
+  current_vantage_index_ = -1;
+  current_is_approach_ = true;          // arrival re-plans; never a dwell
+  current_vantage_los_clear_ = false;   // a helper station earns no credit
+
+  pending_exploit_target_id_     = static_cast<int>(tgt->id);
+  pending_exploit_vantage_index_ = -1;
+  pending_exploit_n_valid_       = 0;
+  pending_exploit_los_clear_     = 0;
+  pending_exploit_dwell_sec_     = 0.0f;
+  pending_plan_ms_ = static_cast<float>((this->now() - now).nanoseconds() * 1e-6);
+  pending_mean_info_gain_          = 0.0f;
+  pending_mean_path_cost_          = cost;
+  pending_selected_info_gain_      = 0.0f;
+  pending_selected_path_cost_      = cost;
+  pending_selected_path_len_ =
+      (latest_plan_map_ && cost_grid_->reachable(station.position))
+          ? cost_grid_->pathLengthTo(station.position)
+          : (station.position - robot_pos).head<2>().norm();
+  pending_rejected_by_minpos_      = 0;
+  pending_rejected_by_unreachable_ = 0;
+
+  RCLCPP_INFO(get_logger(),
+      "Helper: target %u (exploiter '%s') -> station at (%.2f, %.2f), "
+      "%.1f m from the bark, view of the trunk %s.",
+      tgt->id, ex->robot_id.c_str(), station.position.x(),
+      station.position.y(), helper_standoff_m_, los ? "clear" : "blocked");
+
+  publishPresenceIntent();
+  startExploitNavigate(robot_pos, /*publish_exploit_intent=*/false);
 }
 
 void ExploPlannerNode::doExploitDwell() {

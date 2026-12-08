@@ -528,4 +528,5 @@ validation-run bag before spending a battery on a measured run.
 | [SCovox user manual](../../scovox/docs/archive/user_manual.md) | Mapping and fusion: bring-up, the three delta-stream gates, bandwidth tuning. |
 | [dscovox_exploration_run.md](../explo_planner/doc/dscovox_exploration_run.md) | Bag-replay dry run of exploration. |
 | [dscovox_exploitation_run.md](../explo_planner/doc/dscovox_exploitation_run.md) | Bag-replay dry run of the vantage ring, the target queue and the live tree detector. |
+| [exploit_roles.md](exploit_roles.md) | Exploiter and helper roles in the exploit phase: setup and console lines. |
 | [limitations.md](../explo_planner/doc/limitations.md) | Known rough edges. Read §3 before changing a vantage parameter on one robot only. |

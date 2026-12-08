@@ -92,6 +92,21 @@ void TargetQueue::deactivate() {
   active_idx_ = -1;
 }
 
+Target* TargetQueue::activateId(uint32_t id) {
+  int idx = -1;
+  for (size_t i = 0; i < targets_.size(); ++i) {
+    if (targets_[i].id == id) { idx = static_cast<int>(i); break; }
+  }
+  if (idx < 0 || targets_[idx].status == Target::Status::DONE) return nullptr;
+  if (idx == active_idx_ && targets_[idx].status == Target::Status::ACTIVE) {
+    return &targets_[idx];
+  }
+  deactivate();
+  targets_[idx].status = Target::Status::ACTIVE;
+  active_idx_ = idx;
+  return &targets_[idx];
+}
+
 void TargetQueue::recordVantageDwell(const Eigen::Vector3f& vantage_xy,
                                      bool los_clear, int vantage_index) {
   Target* t = active();

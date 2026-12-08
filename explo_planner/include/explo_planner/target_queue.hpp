@@ -88,6 +88,13 @@ public:
   /// The next activate() picks the same target up again. No-op if none.
   void deactivate();
 
+  /// Make the target with `id` the ACTIVE one. A different ACTIVE target is
+  /// demoted to PENDING first (as deactivate()), so it is not lost. Returns the
+  /// newly active target, or nullptr when `id` is unknown or DONE; in that case
+  /// the current ACTIVE target, if any, is left as it was. Used by the helper
+  /// role, which follows whichever trunk the exploiter is working.
+  Target* activateId(uint32_t id);
+
   /// Record that the robot dwelled at a vantage of the ACTIVE target.
   /// `vantage_index` is the deterministic ring index of the vantage (< 32 for
   /// team credit sharing; -1 / out-of-range falls back to counter-only).

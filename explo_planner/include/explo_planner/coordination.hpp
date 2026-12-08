@@ -240,6 +240,14 @@ public:
                                         const std::string& self_id,
                                         const rclcpp::Time& now) const;
 
+  /// Helper-role probe: the first peer exploit claim that is still live at
+  /// `now` (raw TTL, no grace), or nullptr. A helper never publishes exploit
+  /// claims, so any exploit claim in the table is an exploiter's, and its
+  /// `target_id` names the trunk that exploiter is working. Expiry is filtered
+  /// here, as in firstUnstagedExploitPeer(), so the answer does not depend on
+  /// when prune() last ran. No enabled_ check: the caller gates on enabled().
+  const Claim* firstLiveExploitClaim(const rclcpp::Time& now) const;
+
   /// Build the next outgoing intent for `goal`. Caller publishes on the
   /// `coord_intent_topic` publisher. The producer fills `header.stamp`
   /// from `now` and `header.frame_id` from `map_frame`; planner_type_id

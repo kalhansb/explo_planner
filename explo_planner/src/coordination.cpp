@@ -215,6 +215,15 @@ const Coordination::Claim* Coordination::firstUnstagedExploitPeer(
   return nullptr;
 }
 
+const Coordination::Claim* Coordination::firstLiveExploitClaim(
+    const rclcpp::Time& now) const {
+  for (const auto& c : claims_) {
+    if (c.expiry <= now) continue;
+    if (c.exploit) return &c;
+  }
+  return nullptr;
+}
+
 const Coordination::Claim* Coordination::stagedExploitPeerWinning(
     uint32_t target_id, const Eigen::Vector3f& candidate_xy,
     const Eigen::Vector3f& self_pos, const std::string& self_id,
