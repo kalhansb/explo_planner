@@ -290,6 +290,11 @@ private:
   // at a station beside it. Called from the top of doExploitPlan; never claims
   // a vantage, never dwells, never counts toward the quota.
   void doHelperPlan();
+  // exploit_after_exploration: true while targets that arrived during
+  // exploration must wait for this robot's exploration to finish (DONE). False
+  // once exploit_start_after_sec has passed since the first planning step, or
+  // when the option is off. log_hold throttles an INFO line naming the wait.
+  bool targetsHeldForExploration(bool log_hold);
   // Pick the helper station for `tgt` (see doHelperPlan). Returns false when no
   // gap angle passes the ROI / free / clearance / reachability checks.
   bool selectHelperStation(const Target& tgt, const Eigen::Vector3f& robot_pos,
@@ -646,6 +651,18 @@ private:
   uint32_t helper_station_target_id_ = 0;
   CandidateViewpoint helper_station_;
   double helper_no_exploiter_since_sec_ = -1.0;
+  // The give-up timer only runs once an exploiter claim has been seen, so a
+  // helper that finishes exploring before the exploiter (exploit_after_
+  // exploration) waits for it instead of closing the targets unvisited.
+  bool   helper_seen_exploiter_ = false;
+  // exploit_after_exploration: hold released targets until this robot's
+  // exploration finishes, so the exploit phase always follows exploration.
+  // exploit_start_after_sec (> 0) is the fallback: serve them anyway once that
+  // long has passed since the first planning step (explore_start_sec_).
+  bool   exploit_after_exploration_ = false;
+  double exploit_start_after_sec_ = 0.0;
+  double explore_start_sec_ = -1.0;
+  bool   exploit_hold_expired_logged_ = false;
   // Station searches flood the whole cost grid; while none passes, retry at
   // most every kHelperSearchPeriodSec rather than on every 10 Hz tick.
   double helper_next_search_sec_ = 0.0;
@@ -1483,6 +1500,24 @@ ExploPlannerNode::ExploPlannerNode()
   }
   helper_standoff_m_       = dp("helper_standoff_m", 7.5);
   helper_wait_timeout_sec_ = dp("helper_wait_timeout_sec", 180.0);
+  exploit_after_exploration_ = dp("exploit_after_exploration", false);
+  exploit_start_after_sec_   = dp("exploit_start_after_sec", 0.0);
+  if (exploit_after_exploration_) {
+    if (exploit_start_after_sec_ > 0.0) {
+      RCLCPP_INFO(get_logger(),
+          "exploit_after_exploration: targets wait for exploration to finish, "
+          "or %.0fs after the first planning step.", exploit_start_after_sec_);
+    } else {
+      RCLCPP_INFO(get_logger(),
+          "exploit_after_exploration: targets wait for exploration to finish.");
+    }
+    if (done_action_ != "idle") {
+      RCLCPP_WARN(get_logger(),
+          "exploit_after_exploration is on but done_action is '%s': the "
+          "planner shuts down when exploration finishes, so held targets are "
+          "never visited. Set done_action: \"idle\".", done_action_.c_str());
+    }
+  }
   if (exploit_helper_) {
     RCLCPP_INFO(get_logger(),
         "Exploitation role: HELPER (no vantage claims, no quota credit; "
@@ -2493,11 +2528,14 @@ void ExploPlannerNode::doPlan() {
   failed_goals_.prune(plan_start.seconds(), failed_goal_ttl_sec_);
   visited_goals_.prune(plan_start.seconds(), visited_goal_ttl_sec_);
   if (coord_) coord_->prune(plan_start);
+  if (explore_start_sec_ < 0.0) explore_start_sec_ = plan_start.seconds();
 
   // Exploitation takes priority over exploration: the moment a target is
   // waiting, activate it and hand off to the vantage sub-loop. With no targets
   // this is a single bool test and the exploration path below runs unchanged.
-  if (exploitation_enabled_ && target_queue_.hasPending()) {
+  // exploit_after_exploration holds them instead; DONE-idle serves them.
+  if (exploitation_enabled_ && target_queue_.hasPending() &&
+      !targetsHeldForExploration(/*log_hold=*/true)) {
     target_queue_.activate();
     phase_ = Phase::EXPLOIT;
     RCLCPP_INFO(get_logger(),
@@ -3225,7 +3263,8 @@ void ExploPlannerNode::doNavigate() {
   // release the goal and switch to exploitation immediately rather than
   // finishing the exploration hop first.
   if (phase_ == Phase::EXPLORE && exploitation_enabled_ &&
-      target_queue_.hasPending()) {
+      target_queue_.hasPending() &&
+      !targetsHeldForExploration(/*log_hold=*/false)) {
     RCLCPP_INFO(get_logger(),
         "Target appeared mid-hop -> releasing exploration goal, switching "
         "to EXPLOIT.");
@@ -4517,6 +4556,7 @@ void ExploPlannerNode::finishActiveTarget(bool success) {
     transitionTo(State::EXPLOIT_PLAN);  // doExploitPlan activates the next one
   } else {
     phase_ = Phase::EXPLORE;
+    helper_seen_exploiter_ = false;  // a later batch waits for a claim again
     RCLCPP_INFO(get_logger(),
         "Target queue empty -> reverting to EXPLORE.");
     transitionTo(State::PLAN);
@@ -5338,6 +5378,27 @@ bool ExploPlannerNode::selectHelperStation(const Target& tgt,
   return found;
 }
 
+bool ExploPlannerNode::targetsHeldForExploration(bool log_hold) {
+  if (!exploit_after_exploration_) return false;
+  const double now_s = this->now().seconds();
+  if (exploit_start_after_sec_ > 0.0 && explore_start_sec_ >= 0.0 &&
+      now_s - explore_start_sec_ >= exploit_start_after_sec_) {
+    if (!exploit_hold_expired_logged_) {
+      exploit_hold_expired_logged_ = true;
+      RCLCPP_INFO(get_logger(),
+          "exploit_start_after_sec (%.0fs) reached before exploration "
+          "finished -> serving targets now.", exploit_start_after_sec_);
+    }
+    return false;
+  }
+  if (log_hold) {
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 30000,
+        "%zu target(s) held until exploration finishes "
+        "(exploit_after_exploration).", target_queue_.pendingCount());
+  }
+  return true;
+}
+
 void ExploPlannerNode::doHelperPlan() {
   const auto now = this->now();
   const double now_s = now.seconds();
@@ -5357,6 +5418,21 @@ void ExploPlannerNode::doHelperPlan() {
                        ? coord_->firstLiveExploitClaim(now)
                        : nullptr;
 
+  // With exploit_after_exploration the exploiter may still be exploring when
+  // the helper finishes, so until its first claim of this batch the helper
+  // waits without the give-up timer — bounded by the fallback deadline, after
+  // which every robot is serving its targets and the timer applies again.
+  const bool exploiter_may_be_exploring =
+      exploit_after_exploration_ && coord_ && coord_->enabled() &&
+      !helper_seen_exploiter_ &&
+      !(exploit_start_after_sec_ > 0.0 && explore_start_sec_ >= 0.0 &&
+        now_s - explore_start_sec_ >= exploit_start_after_sec_);
+  if (!ex && exploiter_may_be_exploring) {
+    ensurePresence();
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 10000,
+        "Helper: waiting for an exploiter's first claim.");
+    return;
+  }
   if (!ex) {
     if (helper_no_exploiter_since_sec_ < 0.0)
       helper_no_exploiter_since_sec_ = now_s;
@@ -5375,6 +5451,7 @@ void ExploPlannerNode::doHelperPlan() {
       }
       helper_station_valid_ = false;
       helper_no_exploiter_since_sec_ = -1.0;
+      helper_seen_exploiter_ = false;  // next batch waits for a claim again
       exploit_target_timing_ = false;
       current_is_approach_ = false;
       phase_ = Phase::EXPLORE;
@@ -5388,6 +5465,7 @@ void ExploPlannerNode::doHelperPlan() {
     return;
   }
   helper_no_exploiter_since_sec_ = -1.0;
+  helper_seen_exploiter_ = true;
 
   Target* tgt = target_queue_.activateId(ex->target_id);
   if (!tgt) {

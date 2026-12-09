@@ -701,9 +701,23 @@
     #               helper_standoff_m from the bark: at 7.5 m it stays ~7 m from
     #               every vantage, outside the proximity hold (5 m). With no
     #               live exploiter claim for helper_wait_timeout_sec it closes
-    #               its remaining targets and leaves the exploit phase.
+    #               its remaining targets and leaves the exploit phase. With
+    #               exploit_after_exploration on, that timer starts only after
+    #               the exploiter's first claim of the batch (or once
+    #               exploit_start_after_sec has passed), so a helper that
+    #               finishes exploring first waits for it.
     exploit_role: "exploiter"
     helper_standoff_m: 7.5
     helper_wait_timeout_sec: 180.0
+    # Exploit only after exploration. Off (default): a released target takes
+    # priority at once, even mid-exploration. On: targets that arrive while
+    # exploring are held until this robot's exploration finishes (DONE), so
+    # they can be released at the start of a run. Needs done_action: "idle"
+    # (the planner warns otherwise: a shutdown at DONE never serves them).
+    # exploit_start_after_sec > 0 is the fallback: serve them anyway once that
+    # long has passed since the first planning step. <= 0 = no fallback.
+    # Set both the same on every robot of the team.
+    exploit_after_exploration: false
+    exploit_start_after_sec: 0.0
     target_dedup_radius_m: 1.5      # re-reported trees within this are ignored
     vantage_visited_tol_m: 0.75     # proximity that counts a vantage "dwelled"
