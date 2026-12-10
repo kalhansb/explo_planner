@@ -290,11 +290,35 @@ private:
   // at a station beside it. Called from the top of doExploitPlan; never claims
   // a vantage, never dwells, never counts toward the quota.
   void doHelperPlan();
-  // exploit_after_exploration: true while targets that arrived during
-  // exploration must wait for this robot's exploration to finish (DONE). False
-  // once exploit_start_after_sec has passed since the first planning step, or
-  // when the option is off. log_hold throttles an INFO line naming the wait.
+  // exploit_after_exploration: true while targets must wait because this
+  // robot, or a teammate it has heard from, is still exploring. False once
+  // the whole team has finished or exploit_start_after_sec has passed since
+  // the first planning step (either latches it open), or when the option is
+  // off. log_hold throttles an INFO line naming the wait.
   bool targetsHeldForExploration(bool log_hold);
+  // Publish current_intent_msg_, stamped with exploration_done_. Every intent
+  // publish goes through here so peers always see this robot's latest status.
+  void publishCurrentIntent();
+  // Make the presence beacon this robot's only claim: replace anything else
+  // still beating (an exploration claim carries a fov-range disc that could
+  // cover a whole ring and make an exploiter yield vantages to us).
+  void ensurePresenceIntent();
+  // Rendezvous while targets are held: this robot has finished exploring and
+  // a teammate still exploring has been silent for rendezvous_silence_sec.
+  // Drives home to reconnect (once per outage, not when already home) and
+  // returns true; false leaves the wait where it is.
+  bool returnHomeWhileHeld();
+  // exploit_start_after_sec passed while driving home or waiting there with
+  // targets still waiting: leave for them (true) instead of waiting out
+  // rendezvous_max_wait_sec. False on finish-mode legs and when no target
+  // is waiting.
+  bool fallbackEndsReturn();
+  // exploit_after_exploration targets are waiting and the team gate has not
+  // opened yet.
+  bool targetsWaitForTeam() const {
+    return exploit_after_exploration_ && !exploit_gate_open_ &&
+           exploitation_enabled_ && target_queue_.hasPending();
+  }
   // Pick the helper station for `tgt` (see doHelperPlan). Returns false when no
   // gap angle passes the ROI / free / clearance / reachability checks.
   bool selectHelperStation(const Target& tgt, const Eigen::Vector3f& robot_pos,
@@ -546,6 +570,13 @@ private:
   // arg — the launch dict layers last and must stay in sync) so a robot whose
   // teammate died doesn't hold the rendezvous indefinitely.
   double rendezvous_max_wait_sec_  = 0.0;
+  // With the team present when exploration ends, drive home before DONE
+  // (true, the reconnection-paper behaviour) or stop where it is (false).
+  // Reconnecting with a teammate out of comms drives home either way.
+  bool   rendezvous_finish_at_home_ = true;
+  // How long a teammate still exploring must be silent before a robot that
+  // has finished and holds its targets for it drives home (s).
+  double rendezvous_silence_sec_   = 30.0;
   // Return-leg nav budget ceiling (seconds). The drive back home can
   // be map-length, so it gets its own cap instead of sharing
   // nav_max_timeout_sec with short exploration hops — a hop-sized cap aborts
@@ -638,7 +669,7 @@ private:
   bool   exploit_helper_ = false;
   // Helper station: the gap angles midway between adjacent vantages, at trunk
   // radius + helper_standoff_m. At 7.5 m (3-vantage ring, 2.5 m vantage
-  // standoff) every station stays ~7 m from every vantage, outside the
+  // standoff) every station stays >= ~6.8 m from every vantage, outside the
   // proximity guard's 5 m hold / 6 m resume, so the helper never brakes the
   // exploiter while it circles the trunk.
   double helper_standoff_m_ = 7.5;
@@ -651,18 +682,36 @@ private:
   uint32_t helper_station_target_id_ = 0;
   CandidateViewpoint helper_station_;
   double helper_no_exploiter_since_sec_ = -1.0;
-  // The give-up timer only runs once an exploiter claim has been seen, so a
-  // helper that finishes exploring before the exploiter (exploit_after_
-  // exploration) waits for it instead of closing the targets unvisited.
+  // With exploit_after_exploration and a fallback, the give-up timer only
+  // runs once an exploiter claim of the batch has been seen (or the fallback
+  // has passed), so the helper is not timed out while the exploiter gets to
+  // its first vantage. Reset when a batch ends.
   bool   helper_seen_exploiter_ = false;
-  // exploit_after_exploration: hold released targets until this robot's
-  // exploration finishes, so the exploit phase always follows exploration.
-  // exploit_start_after_sec (> 0) is the fallback: serve them anyway once that
-  // long has passed since the first planning step (explore_start_sec_).
+  // exploit_after_exploration: hold released targets until this robot and
+  // every teammate it has heard from have finished exploring, so the team's
+  // exploit phase always follows exploration. exploit_start_after_sec (> 0)
+  // is the fallback: serve them anyway once that long has passed since the
+  // first planning step (explore_start_sec_). The gate latches open.
   bool   exploit_after_exploration_ = false;
   double exploit_start_after_sec_ = 0.0;
   double explore_start_sec_ = -1.0;
-  bool   exploit_hold_expired_logged_ = false;
+  bool   exploit_gate_open_ = false;
+  // This robot's exploration has finished (finishOrRendezvous reached);
+  // broadcast as RobotIntent.exploration_done. Cleared if an exploration hop
+  // starts again (transitionTo NAVIGATE), e.g. after the fallback.
+  bool   exploration_done_ = false;
+  // Each teammate's latest exploration_done, and when its claim expires
+  // (local receipt + its ttl_sec, as Coordination times claims), by robot_id.
+  struct PeerExplorationHeard {
+    bool   done = false;
+    double expiry_sec = 0.0;
+    double heard_sec = 0.0;   // local receipt time of its latest intent
+  };
+  std::map<std::string, PeerExplorationHeard> peer_exploration_;
+  // Why this robot's exploration last ended (coverage-saturated /
+  // step-budget), for the CSV end row: a later return to finishOrRendezvous
+  // after the trees must not overwrite it.
+  std::string exploration_end_reason_;
   // Station searches flood the whole cost grid; while none passes, retry at
   // most every kHelperSearchPeriodSec rather than on every 10 Hz tick.
   double helper_next_search_sec_ = 0.0;
@@ -854,6 +903,11 @@ private:
   // Reset when a real exploration hop starts (transitionTo NAVIGATE).
   int   return_finish_attempts_ = 0;
   static constexpr int kMaxReturnFinishAttempts = 3;
+  // A reconnection drive home has been made in the current outage (at
+  // exploration end or from the gate); returnHomeWhileHeld makes no other.
+  // Cleared once no teammate still exploring is lost any more.
+  bool  held_return_used_ = false;
+  static constexpr float kHomeSlackM = 1.0f;
   // Presence-only claim radius (m) for intents that must NOT veto teammate
   // goals: the DONE beacon and the return-home leg. Positive so receivers
   // don't fall back to their own match radius, tiny so claimMatching never
@@ -1406,6 +1460,8 @@ ExploPlannerNode::ExploPlannerNode()
   rendezvous_enabled_        = dp("rendezvous_enabled", true);
   rendezvous_expected_peers_ = dp("rendezvous_expected_peers", 0);
   rendezvous_max_wait_sec_   = dp("rendezvous_max_wait_sec", 0.0);
+  rendezvous_finish_at_home_ = dp("rendezvous_finish_at_home", true);
+  rendezvous_silence_sec_    = dp("rendezvous_silence_sec", 30.0);
   return_nav_max_timeout_sec_ = dp("return_nav_max_timeout_sec", 600.0);
   if (rendezvous_enabled_ &&
       (!coord_enabled_ || rendezvous_expected_peers_ <= 0)) {
@@ -1505,17 +1561,14 @@ ExploPlannerNode::ExploPlannerNode()
   if (exploit_after_exploration_) {
     if (exploit_start_after_sec_ > 0.0) {
       RCLCPP_INFO(get_logger(),
-          "exploit_after_exploration: targets wait for exploration to finish, "
-          "or %.0fs after the first planning step.", exploit_start_after_sec_);
+          "exploit_after_exploration: targets wait until this robot and its "
+          "teammates finish exploring, or %.0fs after the first planning "
+          "step.", exploit_start_after_sec_);
     } else {
-      RCLCPP_INFO(get_logger(),
-          "exploit_after_exploration: targets wait for exploration to finish.");
-    }
-    if (done_action_ != "idle") {
       RCLCPP_WARN(get_logger(),
-          "exploit_after_exploration is on but done_action is '%s': the "
-          "planner shuts down when exploration finishes, so held targets are "
-          "never visited. Set done_action: \"idle\".", done_action_.c_str());
+          "exploit_after_exploration without a fallback "
+          "(exploit_start_after_sec <= 0): targets wait until this robot and "
+          "the teammates it can hear finish exploring, with no time limit.");
     }
   }
   if (exploit_helper_) {
@@ -1874,6 +1927,18 @@ ExploPlannerNode::ExploPlannerNode()
         coord_intent_topic_, qos,
         [this](explo_planner_msgs::msg::RobotIntent::SharedPtr msg) {
           if (coord_) coord_->onIntent(*msg, this->now());
+          // exploit_after_exploration's team gate: each teammate's latest
+          // exploration status (see targetsHeldForExploration).
+          if (coord_ && coord_->enabled() && msg->robot_id != robot_name_) {
+            // TTL clamped as Coordination does, so a bogus advertised TTL
+            // cannot keep a silent teammate "live" for ever.
+            const double rx = this->now().seconds();
+            const float ttl = std::isfinite(msg->ttl_sec)
+                ? std::clamp(msg->ttl_sec, 0.0f, Coordination::kMaxClaimTtlSec)
+                : 0.0f;
+            peer_exploration_[msg->robot_id] = {
+                msg->exploration_done, rx + static_cast<double>(ttl), rx};
+          }
           // Proximity guard: the peer's advertised live pose (refreshed by
           // its 1 Hz heartbeat). Coarse but always available in multi-robot
           // runs; the dedicated pose topics below refine it when configured.
@@ -2419,10 +2484,10 @@ void ExploPlannerNode::tick() {
       // done_action == "idle": stay alive so targets released after
       // coverage-done still pull the planner into the exploit sub-loop
       // (field flow: the scheduler releases targets AT the coverage-done cue,
-      // which would race a shutdown). hasPending() includes a still-ACTIVE
-      // target and activate() resumes it, so an exploitation interrupted by
-      // the step budget also continues here, vantage by vantage, until the
-      // queue drains. When the queue empties the exploit sub-loop reverts to
+      // which would race a shutdown). Targets already waiting when
+      // exploration ends are served before DONE (finishOrRendezvous), so this
+      // path serves the ones released after it. When the queue empties the
+      // exploit sub-loop reverts to
       // EXPLORE -> PLAN, whose coverage check immediately lands back in DONE
       // (streak already at threshold) unless the map regressed.
       if (done_action_ == "idle") {
@@ -2470,6 +2535,9 @@ void ExploPlannerNode::transitionTo(State s) {
     // budget is per-exhaustion, not per-run.
     return_finish_attempts_ = 0;
     return_is_finish_ = false;
+    // Exploring again (after a reconnection re-plan, or a map that regressed):
+    // stop telling teammates this robot has finished exploring.
+    if (phase_ == Phase::EXPLORE) exploration_done_ = false;
   }
   // DONE must stay discoverable: teammates count us at their rendezvous
   // barrier through this beacon (refreshed by the heartbeat, which fires in
@@ -2502,7 +2570,7 @@ void ExploPlannerNode::transitionTo(State s) {
     if (intent_pub_ && have_active_intent_) {
       current_intent_msg_.staged = true;
       current_intent_msg_.header.stamp = state_enter_time_;
-      intent_pub_->publish(current_intent_msg_);
+      publishCurrentIntent();
     }
   }
 }
@@ -2512,12 +2580,10 @@ void ExploPlannerNode::transitionTo(State s) {
 // ==================================================================
 
 void ExploPlannerNode::doPlan() {
-  // Step budget: never start a new exploration step past max_steps_. Only
-  // reachable with done_action=idle — the exploit sub-loop drains its queue
-  // past the budget (deliberate, see State::DONE) and its empty-queue revert
-  // lands here; without this it would sneak one stray exploration hop per
-  // drain. In shutdown mode LOG_STEP routes to DONE before PLAN ever runs
-  // with a spent budget, so legacy behaviour is untouched.
+  // Step budget: never start a new exploration step past max_steps_. The
+  // exploit sub-loop drains its queue past the budget (doLogStep does not
+  // apply it to exploitation steps) and its empty-queue revert lands here;
+  // without this it would sneak one stray exploration hop per drain.
   if (step_ >= max_steps_) {
     finishOrRendezvous("step-budget");
     return;
@@ -3094,7 +3160,7 @@ void ExploPlannerNode::doPlan() {
         static_cast<float>(coord_claim_ttl_sec_),
         static_cast<float>(coord_claim_radius_m_),
         /*planner_type_id (eig)=*/0u, map_frame_);
-    intent_pub_->publish(current_intent_msg_);
+    publishCurrentIntent();
     have_active_intent_ = true;
   }
 
@@ -3266,7 +3332,7 @@ void ExploPlannerNode::doNavigate() {
       target_queue_.hasPending() &&
       !targetsHeldForExploration(/*log_hold=*/false)) {
     RCLCPP_INFO(get_logger(),
-        "Target appeared mid-hop -> releasing exploration goal, switching "
+        "Target waiting mid-hop -> releasing exploration goal, switching "
         "to EXPLOIT.");
     logGoalEnd("target-switch", false);
     have_active_intent_ = false;
@@ -3628,16 +3694,49 @@ void ExploPlannerNode::logGoalEnd(const char* outcome, bool warn) {
 // mission ends with the whole team parked together inside the starting comms
 // bubble, each robot countable by later finishers.
 void ExploPlannerNode::finishOrRendezvous(const char* reason) {
-  run_end_reason_ = reason;
+  // Exploration is over for this robot: say so on every intent from now on,
+  // so teammates holding targets for the whole team (exploit_after_
+  // exploration) can release them. A fresh end (not the return here after
+  // the trees) records why, for the CSV end row; the flag is cleared when an
+  // exploration hop starts again (transitionTo NAVIGATE).
+  if (!exploration_done_) exploration_end_reason_ = reason;
+  exploration_done_ = true;
+  run_end_reason_ = exploration_end_reason_;
   // livePeerCount, not the raw table size: exploit claims are retained past
   // expiry by the grace window (vantage-contest lenience), and a graced claim
   // must not count a 10-s-silent teammate as "present" for the barrier.
   const int active =
       coord_ ? static_cast<int>(coord_->livePeerCount(this->now())) : 0;
+  // A teammate out of comms comes first: drive home and reconnect, as
+  // before. Waiting targets stay pending and are served after the barrier.
   if (shouldRendezvous(rendezvous_enabled_, have_home_, active,
                        rendezvous_expected_peers_)) {
     return_is_finish_ = false;
     startReturnHome(reason);
+    return;
+  }
+  // Targets still waiting when exploration ends (held by
+  // exploit_after_exploration, or released during the last step) are served
+  // next, from where exploration ended, before the finishing drive home.
+  // With exploit_after_exploration, doExploitPlan first waits there for
+  // teammates still exploring. The empty-queue revert lands back in PLAN,
+  // whose budget or coverage check returns here to finish as usual.
+  if (exploitation_enabled_ && target_queue_.hasPending()) {
+    target_queue_.activate();
+    phase_ = Phase::EXPLOIT;
+    RCLCPP_INFO(get_logger(),
+        "Exploration finished [%s] with %zu target(s) waiting -> EXPLOIT.",
+        reason, target_queue_.pendingCount());
+    transitionTo(State::EXPLOIT_PLAN);
+    return;
+  }
+  if (rendezvous_enabled_ && rendezvous_expected_peers_ > 0 &&
+      !rendezvous_finish_at_home_) {
+    RCLCPP_INFO(get_logger(),
+        "Rendezvous: exploration ended [%s] with full team present (%d/%d "
+        "peers) -> DONE here (rendezvous_finish_at_home is off).",
+        reason, active, rendezvous_expected_peers_);
+    transitionTo(State::DONE);
     return;
   }
   if (rendezvous_enabled_ && rendezvous_expected_peers_ > 0) {
@@ -3693,7 +3792,8 @@ void ExploPlannerNode::finishOrRendezvous(const char* reason) {
 void ExploPlannerNode::startReturnHome(const char* reason) {
   // The rendezvous barrier is HARD: nothing preempts it. doNavigate()
   // interrupts an exploration hop the moment a target arrives, but the RETURN
-  // states deliberately do NOT check target_queue_ — with
+  // states deliberately do NOT check target_queue_ (except to leave at the
+  // exploit_after_exploration fallback, fallbackEndsReturn) — with
   // rendezvous_max_wait_sec <= 0 (wait forever, the default) a robot that
   // serviced trees on the way back would leave its teammate blocked at the
   // rendezvous indefinitely.
@@ -3704,9 +3804,9 @@ void ExploPlannerNode::startReturnHome(const char* reason) {
   // overwrites current_intent_msg_, clearing exploit/target_id/dwelled_mask and
   // staged — peers must not merge dwell credit from a robot that is driving
   // home, nor hold a vantage barrier open for one) and
-  // doPlan() picks the target back up once the barrier releases. Leaving it
-  // ACTIVE mattered once the step-budget path started routing through here:
-  // that path can fire mid-exploitation, unlike coverage saturation.
+  // doPlan() picks the target back up once the barrier releases. Defensive
+  // now: finishOrRendezvous serves waiting targets before it gets here, and
+  // the step budget no longer ends a run mid-exploitation.
   if (target_queue_.active() || target_queue_.hasPending()) {
     RCLCPP_INFO(get_logger(),
         "Rendezvous: standing down exploitation (%zu target(s) still open) — "
@@ -3722,6 +3822,8 @@ void ExploPlannerNode::startReturnHome(const char* reason) {
     // PARTIAL without a single new dwell attempt.
     exploit_target_timing_ = false;
   }
+
+  if (!return_is_finish_) held_return_used_ = true;
 
   current_goal_ = CandidateViewpoint{};
   current_goal_.position = home_position_;
@@ -3748,7 +3850,7 @@ void ExploPlannerNode::startReturnHome(const char* reason) {
         static_cast<float>(coord_claim_ttl_sec_),
         kPresenceClaimRadiusM,
         /*planner_type_id (eig)=*/0u, map_frame_);
-    intent_pub_->publish(current_intent_msg_);
+    publishCurrentIntent();
     have_active_intent_ = true;
   }
 
@@ -3771,6 +3873,7 @@ void ExploPlannerNode::startReturnHome(const char* reason) {
 // home turns out unreachable) hand off to RETURN_SYNC to wait for the
 // team from wherever we ended up.
 void ExploPlannerNode::doReturnNav() {
+  if (fallbackEndsReturn()) return;
   // livePeerCount — presence semantics, same note as finishOrRendezvous().
   const int active =
       coord_ ? static_cast<int>(coord_->livePeerCount(this->now())) : 0;
@@ -3785,8 +3888,11 @@ void ExploPlannerNode::doReturnNav() {
     // The re-plan must actually SEE the merged map: the streak that declared
     // exhaustion was measured pre-reconnection, and left at threshold it
     // re-finishes on the next PLAN tick — before the peer's 2 Hz map share
-    // can arrive and fuse.
-    coverage_done_streak_ = 0;
+    // can arrive and fuse. Not while targets wait for the team
+    // (exploit_after_exploration): merging can only lower the unknown
+    // fraction, so the robot re-finishes at once and goes back to waiting
+    // instead of taking new exploration hops.
+    if (!targetsWaitForTeam()) coverage_done_streak_ = 0;
     // Invariant (see abandonNavGoal): leaving a driving state without an
     // immediate replacement goal must stop the platform — PLAN publishes
     // nothing this tick and can dead-end straight into DONE.
@@ -3862,6 +3968,7 @@ void ExploPlannerNode::doReturnNav() {
 // heartbeat keeps broadcasting our presence throughout so arriving peers count
 // us and release their own barriers.
 void ExploPlannerNode::doReturnSync() {
+  if (fallbackEndsReturn()) return;
   // livePeerCount — presence semantics, same note as finishOrRendezvous().
   const int active =
       coord_ ? static_cast<int>(coord_->livePeerCount(this->now())) : 0;
@@ -3874,7 +3981,9 @@ void ExploPlannerNode::doReturnSync() {
     // doReturnNav); a finish-mode release must NOT reset the streak — the
     // team never left comms, the map is already merged, and the next PLAN
     // tick should fall straight through to DONE at home.
-    if (!return_is_finish_) coverage_done_streak_ = 0;
+    if (!return_is_finish_ && !targetsWaitForTeam()) {
+      coverage_done_streak_ = 0;
+    }
     return_is_finish_ = false;
     transitionTo(State::PLAN);
     return;
@@ -3922,7 +4031,7 @@ void ExploPlannerNode::publishPresenceIntent() {
       static_cast<float>(coord_claim_ttl_sec_),
       kPresenceClaimRadiusM,
       /*planner_type_id (eig)=*/0u, map_frame_);
-  intent_pub_->publish(current_intent_msg_);
+  publishCurrentIntent();
   have_active_intent_ = true;
 }
 
@@ -3931,6 +4040,17 @@ void ExploPlannerNode::publishPresenceIntent() {
 // Stamps the message with the current time so peer expiry resets.
 void ExploPlannerNode::heartbeatTick() {
   if (!coord_enabled_) return;
+  // PLAN publishes nothing of its own and can retry for a long time (no
+  // fused map, every candidate rejected). Beat a presence beacon there so
+  // teammates do not take this robot for out of comms (rendezvous, the
+  // exploit_after_exploration gate). PLAN only: the last hop's claim is done
+  // with there, while LOG_STEP must leave a staged exploit claim alone.
+  if (state_ == State::PLAN &&
+      (!have_active_intent_ || current_intent_msg_.exploit ||
+       current_intent_msg_.claim_radius_m > kPresenceClaimRadiusM)) {
+    publishPresenceIntent();
+    return;
+  }
   if (!have_active_intent_) return;
   // Re-publish while we hold a claim: NAVIGATE/INTEGRATE (exploration), the
   // EXPLOIT states, and the RETURN states. The dwell in particular can outlast
@@ -3946,7 +4066,8 @@ void ExploPlannerNode::heartbeatTick() {
   if (state_ != State::NAVIGATE && state_ != State::INTEGRATE &&
       state_ != State::EXPLOIT_PLAN && state_ != State::EXPLOIT_DWELL &&
       state_ != State::RETURN_NAV && state_ != State::RETURN_SYNC &&
-      state_ != State::DONE && state_ != State::PROXIMITY_HOLD) {
+      state_ != State::DONE && state_ != State::PROXIMITY_HOLD &&
+      state_ != State::PLAN) {
     return;
   }
   if (!intent_pub_) return;
@@ -3963,7 +4084,7 @@ void ExploPlannerNode::heartbeatTick() {
   current_intent_msg_.robot_pos.x = latest_pos_.x();
   current_intent_msg_.robot_pos.y = latest_pos_.y();
   current_intent_msg_.robot_pos.z = latest_pos_.z();
-  intent_pub_->publish(current_intent_msg_);
+  publishCurrentIntent();
 }
 
 // ==================================================================
@@ -4424,7 +4545,11 @@ StepMetrics ExploPlannerNode::writeStepRow() {
 void ExploPlannerNode::doLogStep() {
   const StepMetrics m = writeStepRow();
   step_++;
-  if (step_ >= max_steps_) {
+  // The budget limits exploration only. An exploitation step past it goes on
+  // to the next vantage, and the empty-queue revert to PLAN ends the run
+  // there (doPlan's budget check). Ending it here instead would send the robot
+  // through DONE, or home with rendezvous on, after every vantage.
+  if (step_ >= max_steps_ && phase_ != Phase::EXPLOIT) {
     RCLCPP_INFO(get_logger(),
         "Step budget reached: %d steps, %.2fm traveled, %d final voxels.",
         step_, cumulative_distance_, m.total_observed_voxels);
@@ -4720,7 +4845,7 @@ void ExploPlannerNode::startExploitNavigate(const Eigen::Vector3f& robot_pos,
         /*exploit=*/true,
         /*target_id=*/t ? t->id : 0u,
         /*dwelled_mask=*/t ? t->clear_mask : 0u);
-    intent_pub_->publish(current_intent_msg_);
+    publishCurrentIntent();
     have_active_intent_ = true;
   }
 
@@ -4881,7 +5006,7 @@ bool ExploPlannerNode::holdDwelledVantage(
         static_cast<float>(coord_vantage_claim_radius_m_),
         /*planner_type_id (eig)=*/0u, map_frame_,
         /*exploit=*/true, tgt->id, tgt->clear_mask, /*staged=*/true);
-    intent_pub_->publish(current_intent_msg_);
+    publishCurrentIntent();
     have_active_intent_ = true;
   } else if (have_active_intent_) {
     // Team credit can grow while we hold (the winner's dwell lands in our
@@ -4899,6 +5024,15 @@ bool ExploPlannerNode::holdDwelledVantage(
 }
 
 void ExploPlannerNode::doExploitPlan() {
+  // exploit_after_exploration: this robot has finished exploring, but a
+  // teammate is still at it. Wait here, beaconing presence, until it finishes
+  // or the fallback passes. Ahead of everything else, so the wait never runs
+  // a target's give-up timer or a helper's.
+  if (targetsHeldForExploration(/*log_hold=*/true)) {
+    if (returnHomeWhileHeld()) return;
+    ensurePresenceIntent();
+    return;
+  }
   if (exploit_helper_) {
     doHelperPlan();
     return;
@@ -5379,23 +5513,131 @@ bool ExploPlannerNode::selectHelperStation(const Target& tgt,
 }
 
 bool ExploPlannerNode::targetsHeldForExploration(bool log_hold) {
-  if (!exploit_after_exploration_) return false;
+  if (!exploit_after_exploration_ || exploit_gate_open_) return false;
+  if (exploitFallbackReached(exploit_start_after_sec_, explore_start_sec_,
+                             this->now().seconds())) {
+    exploit_gate_open_ = true;
+    RCLCPP_INFO(get_logger(),
+        "exploit_start_after_sec (%.0fs) reached -> targets are no longer "
+        "held.", exploit_start_after_sec_);
+    return false;
+  }
+  // A silent teammate is waited for only while the fallback bounds the wait.
   const double now_s = this->now().seconds();
-  if (exploit_start_after_sec_ > 0.0 && explore_start_sec_ >= 0.0 &&
-      now_s - explore_start_sec_ >= exploit_start_after_sec_) {
-    if (!exploit_hold_expired_logged_) {
-      exploit_hold_expired_logged_ = true;
-      RCLCPP_INFO(get_logger(),
-          "exploit_start_after_sec (%.0fs) reached before exploration "
-          "finished -> serving targets now.", exploit_start_after_sec_);
-    }
+  const bool wait_for_silent = exploit_start_after_sec_ > 0.0;
+  std::vector<PeerExploration> peers;
+  size_t peers_done = 0;
+  for (const auto& [id, p] : peer_exploration_) {
+    peers.push_back({p.done, now_s < p.expiry_sec});
+    if (p.done) ++peers_done;
+  }
+  if (teamExplorationDone(exploration_done_, peers, wait_for_silent)) {
+    exploit_gate_open_ = true;
+    RCLCPP_INFO(get_logger(),
+        "Exploration finished here and on %zu teammate(s) -> targets are no "
+        "longer held.", peers_done);
     return false;
   }
   if (log_hold) {
-    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 30000,
-        "%zu target(s) held until exploration finishes "
-        "(exploit_after_exploration).", target_queue_.pendingCount());
+    if (exploration_done_) {
+      std::string exploring;
+      for (const auto& [id, p] : peer_exploration_) {
+        if (p.done) continue;
+        if (!exploring.empty()) exploring += ", ";
+        exploring += id;
+      }
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 10000,
+          "Exploration finished; %zu target(s) held until %s finishes "
+          "exploring (exploit_after_exploration).",
+          target_queue_.pendingCount(), exploring.c_str());
+    } else {
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 30000,
+          "%zu target(s) held until exploration finishes "
+          "(exploit_after_exploration).", target_queue_.pendingCount());
+    }
   }
+  return true;
+}
+
+void ExploPlannerNode::publishCurrentIntent() {
+  current_intent_msg_.exploration_done = exploration_done_;
+  intent_pub_->publish(current_intent_msg_);
+}
+
+void ExploPlannerNode::ensurePresenceIntent() {
+  if (!have_active_intent_ || current_intent_msg_.exploit ||
+      current_intent_msg_.claim_radius_m > kPresenceClaimRadiusM) {
+    publishPresenceIntent();
+  }
+}
+
+bool ExploPlannerNode::returnHomeWhileHeld() {
+  if (!rendezvous_enabled_ || rendezvous_expected_peers_ <= 0 || !have_home_) {
+    return false;
+  }
+  const double now_s = this->now().seconds();
+  std::vector<PeerExploration> peers;
+  std::string lost;
+  double lost_for = 0.0;
+  for (const auto& [id, p] : peer_exploration_) {
+    const PeerExploration pe{p.done, now_s < p.expiry_sec, now_s - p.heard_sec};
+    if (teammateLostWhileExploring(true, {pe}, rendezvous_silence_sec_)) {
+      if (!lost.empty()) lost += ", ";
+      lost += id;
+      lost_for = std::max(lost_for, pe.silent_sec);
+    }
+    peers.push_back(pe);
+  }
+  if (!teammateLostWhileExploring(exploration_done_, peers,
+                                  rendezvous_silence_sec_)) {
+    held_return_used_ = false;  // heard again: a later outage gets its drive
+    return false;
+  }
+  // One drive per outage, counting the one at exploration end
+  // (startReturnHome sets the flag): a robot back from it
+  // (rendezvous_max_wait_sec ran out, or home was unreachable) waits where it
+  // is from then on.
+  if (held_return_used_) return false;
+  held_return_used_ = true;
+  // At home already, with slack: RETURN_NAV arrives within goal_xy_tol_ and
+  // the platform may coast a little past it while braking.
+  const float dx = latest_pos_.x() - home_position_.x();
+  const float dy = latest_pos_.y() - home_position_.y();
+  if (std::sqrt(dx * dx + dy * dy) <= goal_xy_tol_ + kHomeSlackM) return false;
+  RCLCPP_INFO(get_logger(),
+      "Exploration finished; %s silent for %.0fs while still exploring -> "
+      "driving home to reconnect (rendezvous).", lost.c_str(), lost_for);
+  return_is_finish_ = false;
+  startReturnHome(exploration_end_reason_.c_str());
+  return true;
+}
+
+bool ExploPlannerNode::fallbackEndsReturn() {
+  if (return_is_finish_ || !exploit_after_exploration_ ||
+      !exploitation_enabled_ || !target_queue_.hasPending() ||
+      !exploitFallbackReached(exploit_start_after_sec_, explore_start_sec_,
+                              this->now().seconds())) {
+    return false;
+  }
+  const bool driving = state_ == State::RETURN_NAV;
+  RCLCPP_INFO(get_logger(),
+      "Rendezvous: exploit_start_after_sec (%.0fs) reached with %zu "
+      "target(s) waiting -> leaving the %s to serve them.",
+      exploit_start_after_sec_, target_queue_.pendingCount(),
+      driving ? "drive home" : "wait for the team");
+  if (driving) {
+    logGoalEnd("exploit-fallback", false);
+    // Same invariant as doReturnNav's exits: stop the abandoned home goal.
+    abandonNavGoal("rendezvous-exploit-fallback");
+  }
+  have_active_intent_ = false;
+  // Straight to the targets, not through PLAN: doPlan checks the step budget
+  // first, and a robot whose exploration ended on it would go back to
+  // finishOrRendezvous and home again. doExploitPlan opens the gate (the
+  // fallback has passed).
+  target_queue_.activate();
+  phase_ = Phase::EXPLOIT;
+  transitionTo(State::EXPLOIT_PLAN);
   return true;
 }
 
@@ -5403,32 +5645,41 @@ void ExploPlannerNode::doHelperPlan() {
   const auto now = this->now();
   const double now_s = now.seconds();
 
-  // The helper's only claim is the presence beacon. Replace anything else
-  // still beating (an exploration claim carries a fov-range disc that could
-  // cover a whole ring and make an exploiter yield vantages to us).
-  auto ensurePresence = [this]() {
-    if (!have_active_intent_ || current_intent_msg_.exploit ||
-        current_intent_msg_.claim_radius_m > kPresenceClaimRadiusM) {
-      publishPresenceIntent();
-    }
-  };
+  // The helper's only claim is the presence beacon (ensurePresenceIntent).
 
   if (coord_) coord_->prune(now);
   const auto* ex = (coord_ && coord_->enabled())
                        ? coord_->firstLiveExploitClaim(now)
                        : nullptr;
 
-  // With exploit_after_exploration the exploiter may still be exploring when
-  // the helper finishes, so until its first claim of this batch the helper
-  // waits without the give-up timer — bounded by the fallback deadline, after
-  // which every robot is serving its targets and the timer applies again.
-  const bool exploiter_may_be_exploring =
-      exploit_after_exploration_ && coord_ && coord_->enabled() &&
-      !helper_seen_exploiter_ &&
-      !(exploit_start_after_sec_ > 0.0 && explore_start_sec_ >= 0.0 &&
-        now_s - explore_start_sec_ >= exploit_start_after_sec_);
+  // Trunks an exploiter already finished, e.g. after the fallback while this
+  // robot was still exploring: its credit was merged as its claims came in
+  // (onPeerExploitIntent) and nobody will claim them again, so close them
+  // instead of waiting for a claim. One per tick; finishActiveTarget routes on.
+  for (const auto& t : target_queue_.targets()) {
+    if (t.status == Target::Status::DONE ||
+        t.clear_los_dwells < min_vantages_required_) {
+      continue;
+    }
+    const uint32_t id = t.id;
+    if (target_queue_.activateId(id)) {
+      if (helper_station_target_id_ == id) helper_station_valid_ = false;
+      finishActiveTarget(/*success=*/true);
+    }
+    return;
+  }
+
+  // With exploit_after_exploration the team gate has just opened, and the
+  // exploiter may not have claimed its first vantage yet, so until its first
+  // claim of this batch the helper waits without the give-up timer — bounded
+  // by the fallback deadline, after which the timer applies again. Without a
+  // fallback there is no bound, so the timer applies throughout.
+  const bool exploiter_may_be_exploring = helperAwaitsFirstClaim(
+      exploit_after_exploration_, coord_ && coord_->enabled(),
+      helper_seen_exploiter_, exploit_start_after_sec_, explore_start_sec_,
+      now_s);
   if (!ex && exploiter_may_be_exploring) {
-    ensurePresence();
+    ensurePresenceIntent();
     RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 10000,
         "Helper: waiting for an exploiter's first claim.");
     return;
@@ -5458,7 +5709,7 @@ void ExploPlannerNode::doHelperPlan() {
       transitionTo(State::PLAN);
       return;
     }
-    ensurePresence();
+    ensurePresenceIntent();
     RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
         "Helper: waiting for an exploiter's claim (%.0fs / %.0fs).",
         idle, helper_wait_timeout_sec_);
@@ -5470,7 +5721,7 @@ void ExploPlannerNode::doHelperPlan() {
   Target* tgt = target_queue_.activateId(ex->target_id);
   if (!tgt) {
     // Not ingested here yet (ordering race) or already closed here.
-    ensurePresence();
+    ensurePresenceIntent();
     RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
         "Helper: exploiter '%s' is on target %u, which is not open here; "
         "waiting.", ex->robot_id.c_str(), ex->target_id);
@@ -5501,7 +5752,7 @@ void ExploPlannerNode::doHelperPlan() {
     const float dx = robot_pos.x() - helper_station_.position.x();
     const float dy = robot_pos.y() - helper_station_.position.y();
     if (dx * dx + dy * dy <= goal_xy_tol_ * goal_xy_tol_) {
-      ensurePresence();
+      ensurePresenceIntent();
       RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
           "Helper: parked beside target %u for '%s' (%d/%d clear-LoS "
           "dwells).",
@@ -5531,7 +5782,7 @@ void ExploPlannerNode::doHelperPlan() {
   float cost = 0.0f;
   if (!selectHelperStation(*tgt, robot_pos, station, los, cost)) {
     helper_station_valid_ = false;
-    ensurePresence();
+    ensurePresenceIntent();
     RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
         "Helper: no station beside target %u passes ROI / free / reachable "
         "checks; staying put.", tgt->id);
@@ -5785,7 +6036,7 @@ void ExploPlannerNode::doExploitDwell() {
   if (intent_pub_ && coord_ && have_active_intent_ && t) {
     current_intent_msg_.dwelled_mask = t->clear_mask;
     current_intent_msg_.header.stamp = this->now();
-    intent_pub_->publish(current_intent_msg_);
+    publishCurrentIntent();
   }
 
   // Reaching + dwelling a vantage is progress: reset the per-target give-up

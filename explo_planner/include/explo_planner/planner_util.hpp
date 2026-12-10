@@ -41,6 +41,49 @@ bool shouldRendezvous(bool rendezvous_enabled, bool have_home,
 /// (always false); otherwise true once `waited_sec` >= `max_wait_sec`.
 bool rendezvousWaitExpired(double waited_sec, double max_wait_sec);
 
+// --- exploit_after_exploration (see targetsHeldForExploration / doHelperPlan) ---
+
+/// True once `fallback_sec` has passed since the first planning step at
+/// `start_sec`: held targets are then served even though exploration has not
+/// finished. Never true with `fallback_sec` <= 0 (no fallback) or before the
+/// first planning step (`start_sec` < 0).
+bool exploitFallbackReached(double fallback_sec, double start_sec,
+                            double now_sec);
+
+/// Whether a helper with open targets waits for an exploiter's first claim of
+/// the batch without its give-up timer, because the exploiter may still be
+/// exploring. Only with exploit_after_exploration, coordination on, no
+/// exploiter claim seen yet in this batch, and a fallback set that has not
+/// been reached: the fallback is what bounds the wait.
+bool helperAwaitsFirstClaim(bool after_exploration, bool coordinating,
+                            bool seen_exploiter, double fallback_sec,
+                            double start_sec, double now_sec);
+
+/// One teammate's exploration status as the team gate sees it.
+struct PeerExploration {
+  bool done = false;  ///< latest RobotIntent.exploration_done heard from it
+  bool live = false;  ///< heard within its claim TTL
+  double silent_sec = 0.0;  ///< time since it was last heard (s)
+};
+
+/// exploit_after_exploration's team gate: true once this robot's exploration
+/// has finished (`self_done`) and every teammate heard from reports the same.
+/// With `wait_for_silent` (a fallback bounds the wait) a teammate that has
+/// gone silent is still waited for; without it only live teammates are, so a
+/// lost or crashed teammate cannot hold the targets for ever. A teammate
+/// never heard from is not in `peers` and is not waited for.
+bool teamExplorationDone(bool self_done,
+                         const std::vector<PeerExploration>& peers,
+                         bool wait_for_silent);
+
+/// With rendezvous, a robot that has finished exploring and holds its targets
+/// for the team drives home to reconnect once a teammate still exploring has
+/// gone quiet: true when `self_done` and some teammate that has not reported
+/// done is not live and has been silent for at least `min_silence_sec`.
+bool teammateLostWhileExploring(bool self_done,
+                                const std::vector<PeerExploration>& peers,
+                                double min_silence_sec);
+
 // --- nav2 result handling (see onNavStatus in explo_planner_node.cpp) ---
 
 /// Consecutive nav2 aborts of the planner's goal with the robot (nearly)

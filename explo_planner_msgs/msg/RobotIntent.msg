@@ -77,3 +77,11 @@ uint32 dwelled_mask
 # the waypoint and not a vantage at all. Peers use this flag as the
 # rendezvous-barrier staging signal, so the team's dwells start together.
 bool staged
+
+# True once the producer's own exploration has finished (coverage saturated or
+# step budget), on every claim it publishes from then on, until it starts
+# exploring again (e.g. after the exploit_start_after_sec fallback).
+# Peers with exploit_after_exploration hold their tree targets until every
+# teammate they have heard from reports it, so the team turns to the trees
+# together.
+bool exploration_done

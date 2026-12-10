@@ -101,7 +101,7 @@ match.
 | Topic (parameter) | Type | QoS | Notes |
 |---|---|---|---|
 | `/<robot_name>/dscovox_node/scovox` (`dscovox_topic`) | `scovox_msgs/ScovoxMap` | reliable, transient_local, 1 | The fused map. Used without reframing (warns once if not in `map_frame`). Planning starts once this map (with voxels in the ROI), a tf pose and, if enabled, the planning map have arrived. |
-| `/exploration/intents` (`coord_intent_topic`) | `explo_planner_msgs/RobotIntent` | reliable, volatile, 8 | Peer claims: MinPos, vantage contests, dwell credit, `staged`, rendezvous presence, and a coarse peer pose for the proximity guard. Always subscribed; claims used only with `coordination_enabled`. Own messages dropped by `robot_id`. |
+| `/exploration/intents` (`coord_intent_topic`) | `explo_planner_msgs/RobotIntent` | reliable, volatile, 8 | Peer claims: MinPos, vantage contests, dwell credit, `staged`, `exploration_done`, rendezvous presence, and a coarse peer pose for the proximity guard. Always subscribed; claims used only with `coordination_enabled`. Own messages dropped by `robot_id`. |
 | `/exploration/targets` (`targets_topic`) | `explo_planner_msgs/TreeTarget` | reliable, transient_local, 50 | Tree targets. Only with `exploitation_enabled`. A late-starting planner still receives released targets. |
 | `/<robot_name>/dscovox_node/planning_map` (`planning_map_topic`) | `nav_msgs/OccupancyGrid` | reliable, transient_local, 1 | Optional 2D grid for goal filtering, snapping, reachability and path cost. Only with `use_planning_map: true`; without it, costs are straight-line and obstacle avoidance is the navigator's. `direct` mode: each message is the map. `accumulate`: each message is a robot-centred window (e.g. `/occupancy_map_local`), stitched into one grid over the ROI; windows that are misframed, rotated, malformed, too large or off the grid are dropped and counted in the WAIT_FOR_MAP log. |
 | each `proximity_peer_pose_topics` entry | `geometry_msgs/PoseWithCovarianceStamped` | reliable, volatile, 5 | A peer's localiser pose for the proximity guard. Only with `proximity_stop_enabled`. Used without reframing (warns once if not in `map_frame`). |
@@ -153,7 +153,7 @@ values: [real_robot_tuning.md](real_robot_tuning.md).
 |---|---|---|---|
 | `robot_name` | string | `atlas` | Seeds every *auto* topic, the intent `robot_id`, and right of way (lexicographic). |
 | `use_sim_time` | bool | `false` | See §2. |
-| `max_steps` | int | `200` | Step budget (explore + exploit), then DONE. |
+| `max_steps` | int | `200` | Step budget: no exploration step starts once this many steps (explore + exploit) are done. Targets already being served are finished first; then the run ends as at any exploration end (DONE, or the drive home with rendezvous). |
 | `output_csv` | string | `~/explo-output/explo_{robot}_{stamp}.csv` (same in C++) | Metrics CSV (§7). A leading `~` is the home folder, `{robot}` is `robot_name` and `{stamp}` the start time (`YYYYmmdd_HHMMSS`). Missing folders are created, an existing file is overwritten, and the path is logged at startup (`Metrics CSV:`). The node exits at startup if it cannot open it. In a container, use a mounted folder. |
 | `metrics_status_period_sec` | double | `10` (same in C++) | Seconds between `status` rows in the CSV (§7) while no other row has been written. `0` = off. |
 | `map_frame` | string | `map` | Frame of the fused map, goals, targets and intents. |
@@ -262,9 +262,11 @@ values: [real_robot_tuning.md](real_robot_tuning.md).
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `rendezvous_enabled` | bool | `true` | When exploration runs out, return to the start point (where planning began) and wait there until the team is back in comms; with the team in comms, return and finish. |
+| `rendezvous_enabled` | bool | `true` | When exploration runs out, return to the start point (where planning began) and wait there until the team is back in comms; with the team in comms, return and finish (see `rendezvous_finish_at_home`). |
 | `rendezvous_expected_peers` | int | `0` | Teammates to wait for. **`0` leaves rendezvous off** (so does `coordination_enabled: false`). The multi-robot launch and the real-robot overlay's per-robot blocks set it; otherwise set it by hand. |
 | `rendezvous_max_wait_sec` | double | `600.0` (C++ `0.0`) | Give up waiting after this (s). `≤ 0` = wait forever. |
+| `rendezvous_finish_at_home` | bool | `true` | With the team in comms when exploration runs out, drive home before finishing. `false`: finish where it is. Reconnecting with a teammate out of comms still drives home, so a teammate that finishes later out of comms waits at home (up to `rendezvous_max_wait_sec`) for a robot that is not there. |
+| `rendezvous_silence_sec` | double | `30.0` | With `exploit_after_exploration` and `exploit_start_after_sec` > 0: a robot that has finished and holds its targets drives home to reconnect once a teammate still exploring has been silent this long (s). Once per outage, counting a drive at exploration end; not when already home. After reconnecting it goes back to waiting without re-checking coverage. Without the fallback a silent teammate is not waited for, so the targets are released instead. |
 | `return_nav_max_timeout_sec` | double | `600.0` | Cap on the drive home (s). On expiry or no progress the robot waits where it is. |
 
 **Proximity stop (coordinated yield).** Best-effort, not a certified safety
@@ -299,10 +301,10 @@ other yields (cancel, brake-hold, resume).
 | `exploit_dwell_sync_max_wait_sec` | double | `0.0` | Give up that wait this long after arrival (s). `0` = wait; a dead peer's claim lapses on the TTL, so the wait cannot hang. |
 | `exploit_target_timeout_sec` | double | `300.0` | Time on a trunk since its last progress (approach reached or dwell done), in s; then it closes PARTIAL. Keep above `nav_max_timeout_sec`. `≤ 0` disables. |
 | `exploit_role` | string | `exploiter` | `exploiter`: claims vantages and its clear-LoS dwells count toward the team quota, so the number of exploiters decides how each ring is split. `helper`: follows the trunk an exploiter is working, parks at a station beside it and never claims a vantage, dwells or counts toward the quota. |
-| `helper_standoff_m` | double | `7.5` | Helper only. Station distance from the bark (m), at the gap angles midway between vantages. 7.5 keeps it ~7 m from every vantage of a 3-vantage, 2.5 m ring, outside the proximity hold. |
-| `helper_wait_timeout_sec` | double | `180.0` | Helper only. With no live exploiter claim for this long (s), close the remaining targets and leave the exploit phase. With `exploit_after_exploration` and coordination on, the timer starts only after the exploiter's first claim of the batch, or once `exploit_start_after_sec` has passed. `≤ 0` waits indefinitely. |
-| `exploit_after_exploration` | bool | `false` | Hold targets that arrive during exploration until this robot's exploration finishes (DONE), then visit them. Needs `done_action: idle`. `false`: a target takes priority at once. |
-| `exploit_start_after_sec` | double | `0.0` | With `exploit_after_exploration`, serve held targets anyway once this long (s) has passed since the first planning step. `≤ 0` = no fallback. Set both parameters the same on every robot. |
+| `helper_standoff_m` | double | `7.5` | Helper only. Station distance from the bark (m), at the gap angles midway between vantages. 7.5 keeps it at least ~6.8 m from every vantage of a 3-vantage, 2.5 m ring, outside the proximity hold. |
+| `helper_wait_timeout_sec` | double | `180.0` | Helper only. With no live exploiter claim for this long (s), close the remaining targets and leave the exploit phase. With `exploit_after_exploration`, coordination on and `exploit_start_after_sec` > 0, the timer starts only after the exploiter's first claim of the batch, or once `exploit_start_after_sec` has passed. Trees an exploiter already completed close at once. `≤ 0` waits indefinitely. |
+| `exploit_after_exploration` | bool | `false` | Hold targets until this robot's exploration finishes (coverage or step budget) and every teammate it has heard from reports the same (`RobotIntent.exploration_done`, needs `coordination_enabled`); a robot that finishes first waits where it is. With rendezvous, a robot that has finished drives home to reconnect when a teammate still exploring is out of comms: at once when its exploration ends, or after `rendezvous_silence_sec` while it waits. Each then visits them from where it is, before the finishing drive home or DONE. `false`: a target takes priority at once. |
+| `exploit_start_after_sec` | double | `0.0` | With `exploit_after_exploration`, serve held targets anyway once this long (s) has passed since the first planning step, leaving a rendezvous drive home or wait there. `≤ 0` = no fallback: only teammates that can be heard are waited for, and a helper keeps its give-up timer. Set both parameters the same on every robot. |
 | `target_dedup_radius_m` | double | `1.5` (C++ `0.0`) | Re-reported trees within this (m) merge into the existing target. Same-id dedup always applies. |
 | `publish_refinement_regions` | bool | `true` | Relay targets to the mapper as fine-TSDF regions. |
 | `fine_region_radius_m` | double | `0.5` | Region radius added around the trunk (m). |
@@ -469,7 +471,7 @@ detector with `use_detector:=true`.
 |---|---|---|
 | `robot` | `atlas` | Robot name. |
 | `use_sim_time` | `false` | Also the scheduler's release clock. |
-| `max_steps` | `200` | Step budget (explore + exploit). |
+| `max_steps` | `200` | Step budget (see `max_steps` above). |
 | `output_csv` | `~/explo-output/exploit_{robot}_{stamp}.csv` | Metrics CSV (placeholders as in §4.1). |
 | `targets_file` | `config/targets.yaml` | Scheduler parameter file. |
 | `use_detector` | `false` | `true` = run `tree_detector_node` instead of the scheduler. |

@@ -37,6 +37,40 @@ bool rendezvousWaitExpired(double waited_sec, double max_wait_sec) {
   return max_wait_sec > 0.0 && waited_sec >= max_wait_sec;
 }
 
+bool exploitFallbackReached(double fallback_sec, double start_sec,
+                            double now_sec) {
+  return fallback_sec > 0.0 && start_sec >= 0.0 &&
+         now_sec - start_sec >= fallback_sec;
+}
+
+bool helperAwaitsFirstClaim(bool after_exploration, bool coordinating,
+                            bool seen_exploiter, double fallback_sec,
+                            double start_sec, double now_sec) {
+  if (!after_exploration || !coordinating || seen_exploiter) return false;
+  if (fallback_sec <= 0.0 || start_sec < 0.0) return false;
+  return !exploitFallbackReached(fallback_sec, start_sec, now_sec);
+}
+
+bool teamExplorationDone(bool self_done,
+                         const std::vector<PeerExploration>& peers,
+                         bool wait_for_silent) {
+  if (!self_done) return false;
+  for (const auto& p : peers) {
+    if (!p.done && (p.live || wait_for_silent)) return false;
+  }
+  return true;
+}
+
+bool teammateLostWhileExploring(bool self_done,
+                                const std::vector<PeerExploration>& peers,
+                                double min_silence_sec) {
+  if (!self_done) return false;
+  for (const auto& p : peers) {
+    if (!p.done && !p.live && p.silent_sec >= min_silence_sec) return true;
+  }
+  return false;
+}
+
 int AbortStreak::onAbort(float x, float y, float still_m) {
   const float dx = x - ax_;
   const float dy = y - ay_;

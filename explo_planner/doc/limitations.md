@@ -90,11 +90,9 @@ exploit only".
 
 **Current behaviour.** The guard `step_ >= max_steps_` fires on the first PLAN
 tick, before the pending-target check, and ends exploration through
-`finishOrRendezvous`. With `done_action: shutdown` the node exits without
-exploiting. With `done_action: idle` (the field default) DONE-idle still picks
-up pending targets, by the same past-budget path a run takes once its budget is
-spent. The guard's comment ("Only reachable with done_action=idle") is wrong
-for `max_steps <= 0`.
+`finishOrRendezvous`. That serves targets already waiting, but targets usually
+arrive later: with `done_action: shutdown` the node has exited by then. With
+`done_action: idle` (the field default) DONE-idle still picks them up.
 
 **Why it is acceptable.** Nothing uses it: `shared_params.yaml` and the launch
 defaults set 200 (100 in `multi_robot_exploration.launch.py`).

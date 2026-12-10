@@ -82,6 +82,74 @@ TEST(PlannerUtil, RendezvousWaitExpired) {
   EXPECT_TRUE(rendezvousWaitExpired(11.0, 10.0));      // past the cap
 }
 
+// exploitFallbackReached: held targets are served once the fallback has passed
+// since the first planning step; no fallback (<= 0) or no planning step yet
+// never releases them.
+TEST(PlannerUtil, ExploitFallbackReached) {
+  EXPECT_FALSE(exploitFallbackReached(2400.0, 100.0, 2499.0));  // not yet
+  EXPECT_TRUE(exploitFallbackReached(2400.0, 100.0, 2500.0));   // exactly
+  EXPECT_TRUE(exploitFallbackReached(2400.0, 100.0, 9000.0));   // past it
+  EXPECT_FALSE(exploitFallbackReached(0.0, 100.0, 1e6));        // no fallback
+  EXPECT_FALSE(exploitFallbackReached(-1.0, 100.0, 1e6));
+  EXPECT_FALSE(exploitFallbackReached(2400.0, -1.0, 1e6));      // never planned
+}
+
+// helperAwaitsFirstClaim: the untimed wait for an exploiter's first claim
+// needs the option, coordination, no claim seen yet, and a fallback that has
+// not passed; without a fallback the helper keeps its give-up timer.
+TEST(PlannerUtil, HelperAwaitsFirstClaim) {
+  EXPECT_TRUE(helperAwaitsFirstClaim(true, true, false, 2400.0, 0.0, 600.0));
+  // The fallback passed: every robot is serving targets, the timer applies.
+  EXPECT_FALSE(helperAwaitsFirstClaim(true, true, false, 2400.0, 0.0, 2400.0));
+  // No fallback: the wait would have no bound, so it is not taken.
+  EXPECT_FALSE(helperAwaitsFirstClaim(true, true, false, 0.0, 0.0, 600.0));
+  // Option off, coordination off, or a claim already seen this batch.
+  EXPECT_FALSE(helperAwaitsFirstClaim(false, true, false, 2400.0, 0.0, 600.0));
+  EXPECT_FALSE(helperAwaitsFirstClaim(true, false, false, 2400.0, 0.0, 600.0));
+  EXPECT_FALSE(helperAwaitsFirstClaim(true, true, true, 2400.0, 0.0, 600.0));
+  // Before the first planning step there is no deadline to bound the wait.
+  EXPECT_FALSE(helperAwaitsFirstClaim(true, true, false, 2400.0, -1.0, 600.0));
+}
+
+// teamExplorationDone: the trees wait until this robot and every teammate
+// heard from have finished exploring. A silent teammate is waited for only
+// when a fallback bounds the wait; one never heard from is not waited for.
+TEST(PlannerUtil, TeamExplorationDone) {
+  const PeerExploration exploring_live{false, true};
+  const PeerExploration exploring_silent{false, false};
+  const PeerExploration done_live{true, true};
+  const PeerExploration done_silent{true, false};
+  for (bool bounded : {true, false}) {
+    EXPECT_FALSE(teamExplorationDone(false, {}, bounded));          // still exploring
+    EXPECT_TRUE(teamExplorationDone(true, {}, bounded));            // alone
+    EXPECT_FALSE(teamExplorationDone(true, {exploring_live}, bounded));
+    EXPECT_TRUE(teamExplorationDone(true, {done_live}, bounded));
+    EXPECT_TRUE(teamExplorationDone(true, {done_silent}, bounded)); // finished, then out of range
+    EXPECT_FALSE(teamExplorationDone(false, {done_live}, bounded)); // teammate done first
+    EXPECT_FALSE(teamExplorationDone(true, {done_live, exploring_live}, bounded));
+  }
+  // A teammate last heard exploring, now silent: waited for only with a bound.
+  EXPECT_FALSE(teamExplorationDone(true, {exploring_silent}, true));
+  EXPECT_TRUE(teamExplorationDone(true, {exploring_silent}, false));
+}
+
+// A finished robot drives home only for a teammate still exploring that has
+// been silent long enough; not while it is still exploring itself.
+TEST(PlannerUtil, TeammateLostWhileExploring) {
+  const PeerExploration exploring_live{false, true, 1.0};
+  const PeerExploration exploring_blip{false, false, 12.0};
+  const PeerExploration exploring_lost{false, false, 45.0};
+  const PeerExploration done_lost{true, false, 45.0};
+  EXPECT_FALSE(teammateLostWhileExploring(true, {}, 30.0));
+  EXPECT_FALSE(teammateLostWhileExploring(true, {exploring_live}, 30.0));
+  EXPECT_FALSE(teammateLostWhileExploring(true, {exploring_blip}, 30.0));
+  EXPECT_TRUE(teammateLostWhileExploring(true, {exploring_lost}, 30.0));
+  EXPECT_FALSE(teammateLostWhileExploring(false, {exploring_lost}, 30.0));
+  EXPECT_FALSE(teammateLostWhileExploring(true, {done_lost}, 30.0));  // gate opens instead
+  EXPECT_TRUE(teammateLostWhileExploring(true, {done_lost, exploring_lost}, 30.0));
+  EXPECT_TRUE(teammateLostWhileExploring(true, {exploring_lost}, 45.0));  // boundary
+}
+
 // AbortStreak: aborts from the same spot extend the streak; an abort after the
 // robot moved restarts it at 1 from the new spot.
 TEST(PlannerUtil, AbortStreak) {

@@ -348,10 +348,19 @@ teammate is still working. Both legs are bounded for field use. The wait at home
 times out after 600 s, for a teammate that has died; a robot that gives up still
 parks and beacons its presence, so a late teammate can find it. A return drive
 that runs out of time (its budget ceiling is 600 s, not 180 s) or stops making
-progress waits where it is. The barrier takes priority over exploitation: open
-tree targets are stood down for the drive home and resumed after reconnection,
-because a robot detouring to inspect trees would leave its teammate waiting
-indefinitely.
+progress waits where it is. The barrier takes priority over exploitation: with
+a teammate out of comms, open tree targets wait through the drive home and are
+served after reconnection, because a robot detouring to inspect trees would
+leave its teammate waiting indefinitely. With the team present, targets still
+waiting when exploration ends are served before the finishing drive home.
+A robot holding its targets for a teammate still exploring
+(`exploit_after_exploration`, with `exploit_start_after_sec` set) drives home
+the same way once that teammate has been silent for `rendezvous_silence_sec`,
+once per outage. While targets wait for the team, a reconnection does not
+reset the coverage check: merging can only lower the unknown fraction, so the
+robot re-finishes at once and goes back to waiting. The exploit fallback ends
+any drive home or wait there while targets are waiting. With `rendezvous_finish_at_home: false`, a robot that
+finishes with the team present stops where it is instead of driving home.
 
 ### 10.3 Coordinated proximity stop
 

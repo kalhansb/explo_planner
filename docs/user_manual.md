@@ -103,16 +103,19 @@ goal once the teammate has moved off or parked.
 
 ### 3.3 Rendezvous reconnection
 
-A robot that runs out of goals drives to its start point (where it began
-planning, inside the launch comms bubble). If its teammate is out of comms,
-it waits there and re-plans on the merged map once they reconnect. Neither
-robot finishes while the other explores, and both end parked at the launch
-site.
+A robot that runs out of goals while its teammate is out of comms drives to
+its start point (where it began planning, inside the launch comms bubble),
+waits there, and re-plans on the merged map once they reconnect. With its
+teammate in comms it also drives there before finishing, so both end parked
+at the launch site, unless `rendezvous_finish_at_home` is `false`: then it
+finishes where it is.
 
 - **Drive home** gives up after `return_nav_max_timeout_sec` (600 s). The
   robot waits where it is.
 - **The wait** gives up after `rendezvous_max_wait_sec` (600 s). The robot
   parks in `DONE` and keeps broadcasting, so its teammate can still find it.
+- **Finishing at home** is skipped with `rendezvous_finish_at_home: false`:
+  a robot that finishes with its teammate in comms stops where it is.
 
 Rendezvous needs `rendezvous_expected_peers: 1`. `shared_params.yaml` ships
 0 (off); the overlay sets 1 (§5).
@@ -139,8 +142,9 @@ Rendezvous needs `rendezvous_expected_peers: 1`. `shared_params.yaml` ships
 
 2. **Run the same `explo_planner_msgs` build on both robots.** Its
    `RobotIntent` carries the exploit fields (`exploit`, `target_id`,
-   `dwelled_mask`). Without them, team vantage sharing degrades and the
-   exploitation-contribution metric cannot be computed offline.
+   `dwelled_mask`) and `exploration_done`, which `exploit_after_exploration`
+   waits on. Builds that differ in `RobotIntent` may not exchange intents at
+   all, which stops all coordination.
 
 3. **Namespace every sensor topic per robot.** Robots with the same LiDAR
    default to the same `/hesai/points` and `/imu/data` and collide. The same
@@ -395,6 +399,7 @@ planners running at DONE, so the release cannot race a shutdown.
 | `Target 1 exploitation PARTIAL (1/3 clear-LoS vantages dwelled)` | The trunk closed without full coverage. Note it; do not abort. |
 | `Rendezvous: … team incomplete (0/1 peers) -> returning home (x, y).` | Comms lost at the end of exploration. Driving to the start point, not stuck. |
 | `Rendezvous: waiting at home for team (0/1 present).` | Waiting for the teammate. Ends on reconnection or after `rendezvous_max_wait_sec`. |
+| `Rendezvous: exploration ended [coverage-saturated] with full team present (1/1 peers) -> DONE here (rendezvous_finish_at_home is off).` | Finished with the teammate in comms; stops where it is. |
 
 ### Topics
 
@@ -487,7 +492,7 @@ stream: see the [SCovox user manual](../../scovox/docs/archive/user_manual.md)
 | Planner never ticks | `use_sim_time: true` with no `/clock` publisher. The 10 Hz timer never fires. After 10 s the node logs `use_sim_time=true but no /clock received`. Field runs need `false`. |
 | Both robots pick the same goal | `coordination_enabled` is off on one, or `/exploration/intents` is not crossing the mesh. `coord_active_peers` in the CSV should be 1. |
 | Robots never yield to each other | `proximity_stop_enabled` is off, or no peer pose topic is set (startup warning). |
-| One robot finishes and stops while the other explores | `rendezvous_expected_peers` is 0: the planner was not launched with `-r __ns:=/<r>` (§6 step 7). |
+| One robot finishes and stops while the other explores | Normal with `rendezvous_finish_at_home: false` or `exploit_after_exploration` (it waits for its teammate). Otherwise `rendezvous_expected_peers` is 0: the planner was not launched with `-r __ns:=/<r>` (§6 step 7). |
 | Goal blacklisted at the robot's own position | Goal tolerances tighter than Nav2's goal checker (§5). |
 | Transient nav failures become hard aborts | `goal_republish_sec` too low (§5). |
 | Coverage-done never fires | The ROI box takes in unreachable ground. Shrink it to the area being worked, or set `done_unknown_fraction` above the measured floor (§5). |

@@ -481,7 +481,8 @@
     # construction — one deterministic meeting point, used both for
     # reconnection (teammate out of comms -> wait at home, then re-plan on the
     # merged map) and for ending the mission (team complete -> park at home,
-    # keep beaconing, go DONE there). It only activates with
+    # keep beaconing, go DONE there; with rendezvous_finish_at_home: false it
+    # goes DONE where it is instead). It only activates with
     # coordination_enabled AND a positive expected-peer count, so single-robot
     # runs are unaffected (it stays inert).
     # The multi_robot launch sets rendezvous_expected_peers from the team size;
@@ -494,6 +495,19 @@
     # presence, so a late teammate can still find it; 600 s comfortably covers
     # a map-length return leg plus map fusion.
     rendezvous_max_wait_sec: 600.0
+    # With the team in comms when exploration ends: drive home before DONE
+    # (true) or stop where it is (false). Reconnecting with a teammate out of
+    # comms drives home either way; a teammate that finishes later out of
+    # comms then waits at home for a robot that is not there, up to
+    # rendezvous_max_wait_sec.
+    rendezvous_finish_at_home: true
+    # With exploit_after_exploration and exploit_start_after_sec > 0: a robot
+    # that has finished and holds its targets for a teammate still exploring
+    # drives home to reconnect once that teammate has been silent this long
+    # (s). Once per outage; not when already home. After reconnecting it goes
+    # back to waiting (no coverage re-check). Without the fallback a silent
+    # teammate is not waited for, so the targets are released instead.
+    rendezvous_silence_sec: 30.0
     # Ceiling on the return-home leg (seconds). Separate from
     # nav_max_timeout_sec (sized for short exploration hops): the return can
     # be a map-length drive, and a hop-sized cap aborts it mid-field —
@@ -698,25 +712,33 @@
     #               never claims a vantage, never dwells, never counts toward
     #               the quota and never holds the dwell-sync barrier. The
     #               station is a gap angle midway between two vantages,
-    #               helper_standoff_m from the bark: at 7.5 m it stays ~7 m from
+    #               helper_standoff_m from the bark: at 7.5 m it stays >= ~6.8 m from
     #               every vantage, outside the proximity hold (5 m). With no
     #               live exploiter claim for helper_wait_timeout_sec it closes
     #               its remaining targets and leaves the exploit phase. With
-    #               exploit_after_exploration on, that timer starts only after
-    #               the exploiter's first claim of the batch (or once
-    #               exploit_start_after_sec has passed), so a helper that
-    #               finishes exploring first waits for it.
+    #               exploit_after_exploration on and exploit_start_after_sec
+    #               > 0, that timer starts only after the exploiter's first
+    #               claim of the batch (or once exploit_start_after_sec has
+    #               passed), so it is not timed out while the exploiter gets
+    #               going. Trees an exploiter already completed close at once.
     exploit_role: "exploiter"
     helper_standoff_m: 7.5
     helper_wait_timeout_sec: 180.0
     # Exploit only after exploration. Off (default): a released target takes
-    # priority at once, even mid-exploration. On: targets that arrive while
-    # exploring are held until this robot's exploration finishes (DONE), so
-    # they can be released at the start of a run. Needs done_action: "idle"
-    # (the planner warns otherwise: a shutdown at DONE never serves them).
+    # priority at once, even mid-exploration. On: targets are held until this
+    # robot's exploration finishes (coverage or step budget) and every
+    # teammate it has heard from reports the same (RobotIntent.
+    # exploration_done; needs coordination_enabled); a robot that finishes
+    # first waits where it is. With rendezvous, a robot that has finished and
+    # cannot hear a teammate still exploring drives home to reconnect: at once
+    # when its exploration ends, or after rendezvous_silence_sec while it
+    # waits. Each then serves them from where it is, before the finishing
+    # drive home or DONE, so they can be released at the start of a run.
     # exploit_start_after_sec > 0 is the fallback: serve them anyway once that
-    # long has passed since the first planning step. <= 0 = no fallback.
-    # Set both the same on every robot of the team.
+    # long has passed since the first planning step, leaving a drive home or a
+    # wait there. <= 0 = no fallback:
+    # only teammates that can be heard are waited for, and a helper keeps its
+    # give-up timer. Set both the same on every robot.
     exploit_after_exploration: false
     exploit_start_after_sec: 0.0
     target_dedup_radius_m: 1.5      # re-reported trees within this are ignored
