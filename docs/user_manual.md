@@ -212,12 +212,14 @@ How each overlay value was derived, and the keys to update before real runs:
 | `targets_topic` | `/exploration/targets/bunker` | `/exploration/targets/curt` | Both robots take both target lists and double-book the queue. |
 | `proximity_peer_pose_topics` | `["curt:/curt/pcl_pose"]` | `["bunker:/bunker/pcl_pose"]` | Braking falls back to the 1 Hz intents; the planner warns at startup. |
 | SCovox `integration_frame` | `bunker_map` | `curt_map` | The robots' maps overwrite each other. Each frame needs an identity static TF from `map`. |
+| Sensor topics and frames (LiDAR, IMU, odometry, body) | looked up on the robot (§6 step 2) | looked up on the robot | A name on both robots is one topic or frame: each mapper gets both robots' scans, or poses jump between the robots. |
 
 ### Must be identical on both robots
 
 | Setting | Why |
 |---------|-----|
-| SCovox base config (`num_classes`, Dirichlet prior) | The merger **drops** a source whose prior differs (`prior mismatch … dropping frame`). |
+| SCovox base config (`bunker_jetson.yaml`, §6; `num_classes`, Dirichlet prior) | The merger **drops** a source whose prior differs (`prior mismatch … dropping frame`). |
+| scovox commit | Mappers and mergers must be built with the same `K_TOP` and wire format, or the merger cannot read the other robot's deltas. |
 | `n_vantages`, `vantage_start_angle_deg` | Dwells are shared by vantage index. A mismatch can close a trunk on an angle nobody captured ([limitations.md](../explo_planner/doc/limitations.md) §3). |
 | `coord_intent_topic` (`/exploration/intents`) | Shared, root namespace. |
 | DScovox `input_topics` | **Both** robots' bin topics, on **both** robots. |
@@ -227,11 +229,11 @@ How each overlay value was derived, and the keys to update before real runs:
 
 | Setting | Shipped | Check |
 |---------|---------|-------|
-| `base_frame` | `""` → `<robot_name>/base_link` | Neither platform has that frame. The overlay sets bunker `base_link`, curt `base_link_curt`. The single-robot launch needs `base_frame:=`. Wrong → no pose, and the planner never reaches PLAN. |
+| `base_frame` | `""` → `<robot_name>/base_link` | Neither platform has that frame. The overlay sets bunker `base_link`, curt `base_link_curt`; check them against the body frame looked up in §6 step 2. The single-robot launch needs `base_frame:=`. Wrong → no pose, and the planner never reaches PLAN. |
 | `goal_xy_tolerance` / `goal_yaw_tolerance` | `0.4` / `0.4` | Must be looser than Nav2's goal checker (default 0.25 / 0.25). Otherwise arrival is never registered and the planner blacklists the goal the robot is standing on. The node warns at startup. |
 | `goal_republish_sec` | `5.0` | Each re-send restarts the Nav2 goal and cuts its recoveries short, so lower values turn transient failures into aborts. `0` sends only on change, once Nav2 bring-up is reliable. |
 | ROI box | 100 × 25 m, yawed 25.75° (the gt_map site's tree block) | Set it to the area being worked. A box that misses the area starves the planner of goals. One much larger than the reachable area stops coverage-done firing, so the run ends on battery. The startup log prints the ROI's map-frame extent. |
-| Z-band | `roi_min/max_z` = `-5.5 … +4.0`, **robot-relative** | Moves with the robot. SCovox/DScovox `share_roi_z_min/max` are **absolute** and must cover everywhere the band can sit, or voxels near its edge read as unknown (starved candidates, phantom frontiers). |
+| Z-band | `roi_min/max_z` = `-5.5 … +4.0`, **robot-relative** | Moves with the robot. SCovox/DScovox `share_roi_z_min/max` are **absolute** and must cover everywhere the band can sit, or voxels near its edge read as unknown (starved candidates, phantom frontiers). At the gt_map site leave them off (`0` / `0`, as in §6): the ground in the ROI runs from about z −6 m to +8 m, and the −0.5 … 2.0 band in `scovox_robot_share.yaml` and `dscovox_params.yaml` drops everything below −0.5 m from the fused map, both robots' own voxels included. |
 | `done_unknown_fraction` | `0.05` × 3 steps | **Calibrate on the validation run**: set it above where the logged `source=scovox` fraction levels off. |
 | `candidate_min_goal_dist_m` | `4.0` | Stops the robot bouncing between two goals about 1 m apart. `0` = off; a negative value is treated as off. When it would leave no goal, the planner drops it for that pick but still skips goals near one reached recently (next row). Such a pick warns `Relaxing it for this pick`, ends its step line with `HOP RELAXED` and has `pick_fallback` = `hop-relaxed` in the CSV. If they are frequent, read the warning's counts: a high `blk=` or `minpos=` means the far goals have failed or a teammate claimed them, which lowering the hop does not fix. |
 | `visited_goal_radius_m` / `visited_goal_ttl_sec` | `6.0` / `120` | Skips goals within 6 m of one reached in the last 2 minutes, so two goals more than 4 m apart do not take turns. When that leaves no goal, the robot goes back to the area it left longest ago (warns `going back to the area left longest ago`, step line `REVISIT`, CSV `pick_fallback` = `revisit`). It makes most drives 6 m or longer: if nav2 is still failing long drives, set the radius to `0`. Not yet run in the field. |
@@ -250,39 +252,35 @@ sourced.
 `Activating end` in the log. Check the pose is within **0.5 m** of the
 marked staging pose.
 
-**2. Identity static TF** from `map` to the robot's own map frame:
-```bash
-ros2 run tf2_ros static_transform_publisher --frame-id map --child-frame-id bunker_map
-```
+**2. Look up this robot's names.** The LiDAR cloud topic, IMU topic and
+frames (LiDAR, IMU, odometry, body) are set by each robot's drivers and
+localiser. Look them up on the robot and check that no name is used on both
+robots, as in `scovox/docs/multi_robot_mapping.md` §1. Do not copy them from
+the other robot, from a config file or from an older run. Write them in the
+run notes: steps 4, 5 and 7 use them.
 
-**3. DScovox merger first:**
-```bash
-ros2 run scovox_mapping dscovox_mapping_node --ros-args -r __ns:=/bunker \
-    --params-file /scovox/src/scovox_mapping/config/dscovox_params.yaml
-```
-`input_topics` must list **both** robots' bin topics.
+**3. Map key frame, then the DScovox merger**, as in
+`multi_robot_mapping.md` §2–3: an identity static TF from `map` to
+`<r>_map`, then the merger listing **both** robots' bin topics. Do not load
+`dscovox_params.yaml`: its topics are `/robot1` and `/robot2`, and its height
+band cuts the ground below z −0.5 m (Z-band, §5).
 
-**4. SCovox rolling mapper**: base config, share overlay, this robot's frame:
-```bash
-ros2 run scovox_mapping scovox_mapping_node --ros-args \
-    -r __ns:=/bunker -r __node:=scovox_node \
-    --params-file /scovox/config/scovox_fused_lidar_rgbd.yaml \
-    --params-file /scovox/config/scovox_robot_share.yaml \
-    -p integration_frame:=bunker_map
-```
+**4. SCovox rolling mapper**, as in `multi_robot_mapping.md` §3: scovox's
+field config `bunker_jetson.yaml` on both robots, with `integration_frame`
+`<r>_map` and this robot's cloud topic, IMU topic and body frame from step 2.
+It maps LiDAR only, which is all the planner reads. Do not add
+`scovox_robot_share.yaml` (Z-band, §5). Run that doc's §5 checks before going
+on: each robot's merger must log `(now 2 sources)`.
 
 **5. Traversability map, then Nav2.** The traversability map scores the
 ground from the LiDAR. Nav2 reads it, and the planner waits for it
-([field_setup.md](field_setup.md), "Traversability map"):
+([field_setup.md](field_setup.md), "Traversability map"). Use the cloud
+topic, body frame and LiDAR frame from step 2:
 
 ```bash
-# bunker
-ros2 launch explo_planner traversability_map.launch.py namespace:=bunker \
-  input_cloud_topic:=/hesai/points
-# curt
-ros2 launch explo_planner traversability_map.launch.py namespace:=curt \
-  base_frame:=base_link_curt lidar_frame:=os_lidar \
-  input_cloud_topic:=/ouster/points
+ros2 launch explo_planner traversability_map.launch.py namespace:=<r> \
+  input_cloud_topic:=<cloud topic> base_frame:=<body frame> \
+  lidar_frame:=<LiDAR frame>
 ```
 
 Then Nav2, in the robot's namespace, from the robot's own nav2 params file
@@ -309,6 +307,11 @@ ros2 run explo_planner explo_planner_node --ros-args -r __ns:=/bunker \
     --params-file $CFG/exploration_real_robot.yaml \
     --params-file /field/field_bunker.yaml     # site keys: ROI box, peer pose topic, CSV
 ```
+The overlay sets `base_frame` to `base_link` on bunker and `base_link_curt`
+on curt. If the body frame from step 2 differs, add
+`-p base_frame:=<body frame>` after the last `--params-file`: a `/**:` key in the
+site file cannot override the overlay's per-robot block.
+
 For a robot running **alone**, use the single-robot launch. Its node is the
 un-namespaced `/explo_planner`, so the per-robot blocks do not apply, and
 its arguments beat the yaml for the frames. Pass `base_frame:=`. It reads

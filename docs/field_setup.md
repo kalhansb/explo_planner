@@ -11,7 +11,8 @@ Each robot runs this chain: localizer (TF `map` → `base_link`) →
 `/<robot>/dscovox_node/scovox`, never the mapper's own `~/scovox`. The
 planner subscribes transient-local and the mapper publishes volatile, so
 that subscription never connects. The mapping side is in
-`scovox/docs/field_setup.md`.
+`scovox/docs/field_setup.md`, and for two robots in
+`scovox/docs/multi_robot_mapping.md`.
 
 ## Requirements
 
@@ -230,7 +231,9 @@ real-robot overlay plans on it:
 ```
 
 **Run it** on each robot, next to its mapper, merger and planner, in the
-robot's namespace (cloud topics and frames as recorded on 2026-07-31):
+robot's namespace. The cloud topics and frames below were recorded on
+2026-07-31: look up the robot's own as in `scovox/docs/multi_robot_mapping.md`
+§1 and pass those.
 
 ```bash
 # bunker: Hesai QT128; the shipped config's frames are bunker's
