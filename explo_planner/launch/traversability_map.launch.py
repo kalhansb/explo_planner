@@ -8,14 +8,12 @@ goal is set, and grow without bound over a run (see docs/field_setup.md,
 "Traversability map"). The explo_planner real-robot overlay consumes
 /<robot>/occupancy_map_local with planning_map_mode: accumulate.
 
-One instance per robot, each in the robot's namespace (topics and frames as
-recorded on 2026-07-31):
+One instance per robot, each in the robot's namespace, with the robot's own
+cloud topic and frames (the defaults are not your robot's):
 
-  ros2 launch explo_planner traversability_map.launch.py namespace:=bunker \
-       input_cloud_topic:=/hesai/points
-  ros2 launch explo_planner traversability_map.launch.py namespace:=curt \
-       base_frame:=base_link_curt lidar_frame:=os_lidar \
-       input_cloud_topic:=/ouster/points
+  ros2 launch explo_planner traversability_map.launch.py namespace:=<robot> \
+       input_cloud_topic:=<cloud topic> base_frame:=<body frame> \
+       lidar_frame:=<LiDAR frame>
 
 traversability_mapping's topics are absolute parameters, so a ROS namespace
 alone does not move them: with namespace set, every *_topic in the params
@@ -41,14 +39,16 @@ from launch_ros.substitutions import FindPackageShare
 _ARGS = {
     "use_sim_time": ("false", "true for bag replay (play with --clock)"),
     "input_cloud_topic": ("/hesai/points_decimated",
-                          "LiDAR PointCloud2 (traversability_mapping default)"),
+                          "The robot's LiDAR PointCloud2 (the default is "
+                          "traversability_mapping's)"),
     "params_file": ("", "traversability_mapping params; empty = its shipped "
                         "config/traversability_mapping.yaml"),
     "namespace": ("", "Robot namespace (e.g. bunker): the nodes run in it and "
                       "every *_topic of params_file except input_cloud_topic "
                       "gets a /<namespace> prefix. Empty = the params file's "
                       "un-namespaced topics"),
-    "base_frame": ("", "Override (e.g. base_link_curt); empty = params file"),
+    "base_frame": ("", "Override (the robot's body frame); empty = params "
+                       "file"),
     "lidar_frame": ("", "Override (the LiDAR's TF frame); empty = params "
                         "file"),
     "sensor_range_limit": ("", "Override (m, e.g. 12.0); empty = params file. "

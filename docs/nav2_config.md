@@ -11,7 +11,7 @@ name: `bunker` or `curt`.
 | A topic where nav2 takes goals (`geometry_msgs/PoseStamped`, `map` frame). explo_planner sends each goal there and repeats it every 5 s. | `/<r>/goal_pose` | `goal_topic` |
 | nav2's `NavigateToPose` action. explo_planner follows each goal's status, feedback and result. | `/<r>/navigate_to_pose` | `nav_status_action` |
 | The same action, to cancel a goal when the robot has to stop. | `/<r>/navigate_to_pose` | `proximity_nav_cancel_action` |
-| The robot's position on `/tf`. | `map` → `base_link` (curt: `base_link_curt`) | `map_frame`, `base_frame` |
+| The robot's position on `/tf`. | `map` → the robot's body frame | `map_frame`, `base_frame` |
 
 nav2 must stop within 0.4 m and 0.4 rad of a goal. explo_planner counts a
 goal as reached only when the robot is that close.

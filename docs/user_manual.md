@@ -44,7 +44,7 @@ teammate's map updates, and plans on its own fused copy.
              bunker                                     curt
  ┌────────────────────────────────┐      ┌────────────────────────────────┐
  │ 1. NDT localiser               │      │ 1. NDT localiser               │
- │      map → odom → base_link    │      │      map → odom → base_link    │
+ │      map → odom → body frame   │      │      map → odom → body frame   │
  │ 2. SCovox mapper (bunker_map)  │      │ 2. SCovox mapper (curt_map)    │
  │      → /bunker/…/scovox_bin ───┼──────┼──→                             │
  │                            ←───┼──────┼─── /curt/…/scovox_bin          │
@@ -146,11 +146,11 @@ Rendezvous needs `rendezvous_expected_peers: 1`. `shared_params.yaml` ships
    waits on. Builds that differ in `RobotIntent` may not exchange intents at
    all, which stops all coordination.
 
-3. **Namespace every sensor topic per robot.** Robots with the same LiDAR
-   default to the same `/hesai/points` and `/imu/data` and collide. The same
-   goes for the localiser's pose: launched alone it publishes `/pcl_pose`.
-   Run it in the robot's namespace so it publishes `/<r>/pcl_pose`, the name
-   the teammate's `proximity_peer_pose_topics` uses (§5).
+3. **No topic or frame name on both robots**, except `map`. Drivers and
+   localisers often publish the same default names on every robot, and then
+   they collide. This covers the sensor topics, all frames and the
+   localiser's pose topic. How to check and fix:
+   `scovox/docs/multi_robot_mapping.md` §1.
 
 4. **Clock sync.** chrony over the mesh, `bunker` as time master. The other
    robot's offset must be **< 50 ms**. This is a go/no-go gate: log the value
@@ -197,9 +197,11 @@ How each overlay value was derived, and the keys to update before real runs:
     # Under the container's bags mount, so the CSV is on the robot's disk next
     # to the bag. {stamp} is the start time, so a restart does not overwrite.
     output_csv: "/scovox/bags/explo-output/RA-1_curt_{stamp}.csv"
-    # Peer robot pose from its localiser. Intents alone are too coarse to
-    # brake on. Confirm the name with `ros2 topic list | grep pcl_pose`.
-    proximity_peer_pose_topics: ["bunker:/bunker/pcl_pose"]
+    # "<peer robot_name>:<peer's localiser pose topic>". The topic is a
+    # geometry_msgs/PoseWithCovarianceStamped in the map frame; list them with
+    # `ros2 topic list -t | grep PoseWithCovarianceStamped`. Intents alone are
+    # too coarse to brake on.
+    proximity_peer_pose_topics: ["bunker:<bunker's pose topic>"]
     # ROI box for this site: roi_yaw_deg, roi_origin_x/y, roi_min/max_x/y
 ```
 
@@ -210,9 +212,9 @@ How each overlay value was derived, and the keys to update before real runs:
 | `robot_name` | `bunker` | `curt` | Sets default topic names **and** right of way (§3.2). |
 | `output_csv` | `/scovox/bags/explo-output/<run>_bunker_{stamp}.csv` | `/scovox/bags/explo-output/<run>_curt_{stamp}.csv` | No per-run metrics. Outside a mounted folder the CSV goes when the container is removed. |
 | `targets_topic` | `/exploration/targets/bunker` | `/exploration/targets/curt` | Both robots take both target lists and double-book the queue. |
-| `proximity_peer_pose_topics` | `["curt:/curt/pcl_pose"]` | `["bunker:/bunker/pcl_pose"]` | Braking falls back to the 1 Hz intents; the planner warns at startup. |
+| `proximity_peer_pose_topics` | `["curt:<curt's pose topic>"]` | `["bunker:<bunker's pose topic>"]` | Braking falls back to the 1 Hz intents; the planner warns at startup. |
 | SCovox `integration_frame` | `bunker_map` | `curt_map` | The robots' maps overwrite each other. Each frame needs an identity static TF from `map`. |
-| Sensor topics and frames (LiDAR, IMU, odometry, body) | looked up on the robot (§6 step 2) | looked up on the robot | A name on both robots is one topic or frame: each mapper gets both robots' scans, or poses jump between the robots. |
+| Sensor topics, frames, localiser pose topic | set by your team (§6 step 2) | set by your team | A name on both robots is one topic or frame: each mapper gets both robots' scans, or poses jump between the robots. |
 
 ### Must be identical on both robots
 
@@ -229,7 +231,7 @@ How each overlay value was derived, and the keys to update before real runs:
 
 | Setting | Shipped | Check |
 |---------|---------|-------|
-| `base_frame` | `""` → `<robot_name>/base_link` | Neither platform has that frame. The overlay sets bunker `base_link`, curt `base_link_curt`; check them against the body frame looked up in §6 step 2. The single-robot launch needs `base_frame:=`. Wrong → no pose, and the planner never reaches PLAN. |
+| `base_frame` | the overlay's per-robot value | Pass the robot's body frame on the command line (§6 step 7). Wrong → no pose, and the planner never reaches PLAN. |
 | `goal_xy_tolerance` / `goal_yaw_tolerance` | `0.4` / `0.4` | Must be looser than Nav2's goal checker (default 0.25 / 0.25). Otherwise arrival is never registered and the planner blacklists the goal the robot is standing on. The node warns at startup. |
 | `goal_republish_sec` | `5.0` | Each re-send restarts the Nav2 goal and cuts its recoveries short, so lower values turn transient failures into aborts. `0` sends only on change, once Nav2 bring-up is reliable. |
 | ROI box | 100 × 25 m, yawed 25.75° (the gt_map site's tree block) | Set it to the area being worked. A box that misses the area starves the planner of goals. One much larger than the reachable area stops coverage-done firing, so the run ends on battery. The startup log prints the ROI's map-frame extent. |
@@ -252,12 +254,11 @@ sourced.
 `Activating end` in the log. Check the pose is within **0.5 m** of the
 marked staging pose.
 
-**2. Look up this robot's names.** The LiDAR cloud topic, IMU topic and
-frames (LiDAR, IMU, odometry, body) are set by each robot's drivers and
-localiser. Look them up on the robot and check that no name is used on both
-robots, as in `scovox/docs/multi_robot_mapping.md` §1. Do not copy them from
-the other robot, from a config file or from an older run. Write them in the
-run notes: steps 4, 5 and 7 use them.
+**2. Set this robot's values.** Your team sets them from the running robot:
+the cloud topic, frames, deskew settings and `min_range` in the table in
+`scovox/docs/multi_robot_mapping.md` §1, and the localiser's pose topic (§5,
+`proximity_peer_pose_topics`). Write them in the run notes: steps 4, 5 and
+7 use them.
 
 **3. Map key frame, then the DScovox merger**, as in
 `multi_robot_mapping.md` §2–3: an identity static TF from `map` to
@@ -267,7 +268,7 @@ band cuts the ground below z −0.5 m (Z-band, §5).
 
 **4. SCovox rolling mapper**, as in `multi_robot_mapping.md` §3: scovox's
 field config `bunker_jetson.yaml` on both robots, with `integration_frame`
-`<r>_map` and this robot's cloud topic, IMU topic and body frame from step 2.
+`<r>_map` and the values from step 2.
 It maps LiDAR only, which is all the planner reads. Do not add
 `scovox_robot_share.yaml` (Z-band, §5). Run that doc's §5 checks before going
 on: each robot's merger must log `(now 2 sources)`.
@@ -302,15 +303,16 @@ topics. Its header lists what it changes. What the planner needs from Nav2:
 makes the overlay's `/bunker/explo_planner` block apply:
 ```bash
 CFG=/tmp/explo_ws/install/explo_planner/share/explo_planner/config
+# /field/field_bunker.yaml holds the site keys: ROI box, peer pose topic, CSV
 ros2 run explo_planner explo_planner_node --ros-args -r __ns:=/bunker \
     --params-file $CFG/shared_params.yaml \
     --params-file $CFG/exploration_real_robot.yaml \
-    --params-file /field/field_bunker.yaml     # site keys: ROI box, peer pose topic, CSV
+    --params-file /field/field_bunker.yaml \
+    -p base_frame:=<body frame>
 ```
-The overlay sets `base_frame` to `base_link` on bunker and `base_link_curt`
-on curt. If the body frame from step 2 differs, add
-`-p base_frame:=<body frame>` after the last `--params-file`: a `/**:` key in the
-site file cannot override the overlay's per-robot block.
+Always pass `base_frame`, after the last `--params-file`. The overlay's
+per-robot block sets one that may not be your robot's, and a `/**:` key in
+the site file cannot override it.
 
 For a robot running **alone**, use the single-robot launch. Its node is the
 un-namespaced `/explo_planner`, so the per-robot blocks do not apply, and
@@ -320,7 +322,7 @@ overlay's `/**` block) and waits in WAIT_FOR_MAP until it arrives, so it
 does not see a traversability_mapping started with `namespace:=`:
 ```bash
 ros2 launch explo_planner exploration_experiment.launch.py \
-    robot:=bunker base_frame:=base_link \
+    robot:=bunker base_frame:=<body frame> \
     output_csv:=/scovox/bags/explo-output/RA-1_bunker_{stamp}.csv \
     params_file:=$CFG/exploration_real_robot.yaml
 ```
@@ -333,14 +335,14 @@ Do **not** launch the target scheduler at T0 (§7).
 ### Startup lines that confirm a correct launch
 
 ```
-EIG exploration planner ready: max_steps=200 frame=map base=base_link
+EIG exploration planner ready: max_steps=200 frame=map base=<body frame>
     planning_map=/bunker/occupancy_map_local goal=/bunker/goal_pose
 Subscribing to fused map (dscovox): /bunker/dscovox_node/scovox
 Terrain-relative z ON: map z-band [-5.5, +4.0] m about the robot, …
 Exploitation enabled: subscribing to tree targets on /exploration/targets/bunker
     (n_vantages=3, min_required=3, dwell=8.0s)
 Proximity stop enabled: hold < 5.0 m, resume > 6.0 m, cancel via '/bunker/navigate_to_pose' …
-Proximity stop: tracking peer 'curt' via /curt/pcl_pose
+Proximity stop: tracking peer 'curt' via <curt's pose topic>
 ```
 
 Any of these means a per-robot setting did not take:

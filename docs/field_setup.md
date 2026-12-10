@@ -5,7 +5,7 @@ build, run commands, the ROI and the planning map. The two-robot field-day
 procedure is the [user manual](user_manual.md). How the planner works is in
 the [package README](../explo_planner/README.md).
 
-Each robot runs this chain: localizer (TF `map` → `base_link`) →
+Each robot runs this chain: localizer (TF `map` → body frame) →
 `scovox_node` (`mode: "rolling"`) → `dscovox_node` (merger) →
 `explo_planner` → nav2. The planner reads the merger's fused map,
 `/<robot>/dscovox_node/scovox`, never the mapper's own `~/scovox`. The
@@ -24,13 +24,10 @@ that subscription never connects. The mapping side is in
   `std_msgs` and `geometry_msgs`).
 - This robot's **scovox mapper (`mode: "rolling"`) and dscovox merger**,
   publishing the fused map on `/<robot>/dscovox_node/scovox`.
-- **TF** `map_frame` → `base_frame`. It is the planner's only pose source.
-  Read the `TF BLOCKER` banner at the top of
-  `config/exploration_real_robot.yaml` before any hardware run. bunker has
-  been recorded with two publishers on `odom` → `base_link` that disagree by
-  ~6.4 m, and tf2 cannot choose between them, so every pose the planner reads
-  jumps between the two. Check there is exactly one broadcaster per edge:
-  `ros2 run tf2_ros tf2_monitor odom base_link`.
+- **TF** `map_frame` → `base_frame` (the robot's body frame). It is the
+  planner's only pose source. Each TF edge needs exactly one publisher: with
+  two, every pose the planner reads jumps between them. Check with
+  `ros2 run tf2_ros tf2_monitor <odometry frame> <body frame>`.
 - **nav2** (Jazzy or later) in the robot's namespace, reading the namespaced
   traversability topics. Start it with
   `ros2 launch explo_planner nav2_namespaced.launch.py namespace:=<robot>
@@ -63,7 +60,7 @@ ros2 run explo_planner explo_planner_node --ros-args \
   --params-file $CFG/shared_params.yaml \
   --params-file $CFG/exploration_real_robot.yaml \
   -p robot_name:=robot1 \
-  -p base_frame:=base_link \
+  -p base_frame:=<body frame> \
   -p map_frame:=map \
   -p dscovox_topic:=/robot1/dscovox_node/scovox \
   -p map_resolution:=0.20
@@ -101,9 +98,8 @@ ros2 launch explo_planner multi_robot_exploration.launch.py \
   robots:=bunker,curt params_file:=$CFG/exploration_real_robot.yaml
 ```
 
-Both robots share the `map` frame. Each needs its own `odom` frame (bunker
-`odom`, curt `odom_curt`). See the second TF constraint in the overlay's
-header.
+Both robots share the `map` frame. Every other frame name must differ
+between them (`scovox/docs/multi_robot_mapping.md` §1).
 
 **Which config for which run.** There is no separate single-robot YAML. The
 single-robot launches (`exploration_experiment.launch.py`, or
@@ -225,24 +221,20 @@ is usually inside or against a bush. traversability_mapping
 real-robot overlay plans on it:
 
 ```
-/hesai/points ─> traversability_filter ─> traversability_map ─/occupancy_map_local─> explo_planner
+<cloud topic> ─> traversability_filter ─> traversability_map ─/occupancy_map_local─> explo_planner
                                           (20 x 20 m window at 0.1 m       │  planning_map_mode: accumulate
                                            around the robot, ~5 Hz)        └─> ~/traversability_map (ROI grid, latched)
 ```
 
 **Run it** on each robot, next to its mapper, merger and planner, in the
-robot's namespace. The cloud topics and frames below were recorded on
-2026-07-31: look up the robot's own as in `scovox/docs/multi_robot_mapping.md`
-§1 and pass those.
+robot's namespace. Pass the robot's cloud topic, body frame and LiDAR frame
+(`scovox/docs/multi_robot_mapping.md` §1); the defaults are not your
+robot's:
 
 ```bash
-# bunker: Hesai QT128; the shipped config's frames are bunker's
-ros2 launch explo_planner traversability_map.launch.py namespace:=bunker \
-  input_cloud_topic:=/hesai/points
-# curt: Ouster, 128 x 1024
-ros2 launch explo_planner traversability_map.launch.py namespace:=curt \
-  base_frame:=base_link_curt lidar_frame:=os_lidar \
-  input_cloud_topic:=/ouster/points
+ros2 launch explo_planner traversability_map.launch.py namespace:=<robot> \
+  input_cloud_topic:=<cloud topic> base_frame:=<body frame> \
+  lidar_frame:=<LiDAR frame>
 ```
 
 Each map lands on `/<robot>/occupancy_map_local`, which the overlay's
@@ -328,8 +320,8 @@ nodes read them with `as_double()` and die on an integer.
   at the earlier 0.6 m clearance, ~12 % of candidates snapped and ~1 % found
   no spot. Expect more of both at 1.0 m.
 - `planning_map: no window for N s — planning on the stale accumulated
-  map.` (after 5 s): traversability_map stopped, or its TF `map → base_link`
-  is missing.
+  map.` (after 5 s): traversability_map stopped, or its TF `map` → body
+  frame is missing.
 - `CostGrid: flood reached only N cells … Skipping reachability filter this
   tick.` should be rare. Repeated at one spot, the robot is walled in beyond
   `planning_map_robot_clear_m`.
@@ -345,7 +337,7 @@ accumulator takes 0.2 MB and the CostGrid ~3 MB.
 
 | Input | traversability_filter CPU, mean / p95 | traversability_map CPU, mean / p95 |
 | --- | --- | --- |
-| `/hesai/points`, 10 Hz | 65–82 % / 98–103 % | 59–74 % / 97–100 % |
+| LiDAR cloud, 10 Hz | 65–82 % / 98–103 % | 59–74 % / 97–100 % |
 | throttled to 5 Hz | 29 % / 46 % | 29 % / 44 % |
 
 At 10 Hz both nodes need a full core, so on the Jetson they will fall
@@ -354,8 +346,8 @@ a code change:
 
 - **Feed 5 Hz.** It more than halves both nodes' CPU, with as good a map.
   Throttle at the driver if you can. Otherwise run `ros2 run topic_tools
-  throttle messages /hesai/points 5.0 /hesai/points_5hz` (~16 % of a core)
-  and pass `input_cloud_topic:=/hesai/points_5hz`.
+  throttle messages <cloud topic> 5.0 <cloud topic>_5hz` (~16 % of a core)
+  and pass `input_cloud_topic:=<cloud topic>_5hz`.
 - `sensor_range_limit:=12.0`: less work per scan (not measured).
 - `prediction_enable:=false`: filter 43 % / 51 %, map 23 % / 30 %, but twice
   as many cells read 100 and three times as many drives abort on goal cells
@@ -392,10 +384,9 @@ Memory:
   ground it has seen but not scored (fewer than 10 observations, or only
   from beyond 15 m). Goals can land on such a cell; step 7 catches it once
   scored.
-- **TF.** traversability_map projects each cloud with the latest `map →
-  base_link`. With bunker's doubled `odom → base_link` (Requirements),
-  consecutive clouds land ~0.12 m apart in height, which the scoring reads
-  as steps.
+- **TF.** traversability_map projects each cloud with the latest `map` →
+  body frame. With two publishers on one TF edge (Requirements), consecutive
+  clouds land at different heights, which the scoring reads as steps.
 - **nav2 must agree.** Notes on the robots' nav2, for whoever runs it:
   - A static layer on `occupancy_map_local` with the default
     `trinary_costmap: true` treats only 100 as lethal, so nav2 plans through
