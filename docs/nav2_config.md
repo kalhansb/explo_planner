@@ -29,10 +29,9 @@ them:
 
 ## Changing the names
 
-Set the parameters in the robot's block of the params file explo_planner
-is launched with (`params_file:=`, normally
-`explo_planner/config/exploration_real_robot.yaml`; rebuild the workspace
-after editing it). For example, for a bunker nav2 without a namespace:
+Set the parameters under the robot's own name in its site file, the
+`--params-file` that the planner is started with last
+([user manual](user_manual.md) §6 step 7). For example, for a bunker nav2 without a namespace:
 
 ```yaml
 /bunker/explo_planner:

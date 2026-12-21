@@ -18,7 +18,7 @@ that subscription never connects. The mapping side is in
 
 - **ROS 2 Jazzy**, the same as the robot's nav2. On the robots, build and
   run inside the Jazzy `scovox` container ([user manual](user_manual.md)
-  §4). Workspace `/home/jetsondevkit/hmr_explo/ws`, with `explo_planner`
+  §4): scovox at `/scovox`, and a workspace `/tmp/explo_ws` with `explo_planner`
   (depends on `scovox_core`, `scovox_msgs`, `nav2_msgs`) and
   `explo_planner_msgs` (`RobotIntent`, `TreeTarget`; depends only on
   `std_msgs` and `geometry_msgs`).
@@ -26,8 +26,10 @@ that subscription never connects. The mapping side is in
   publishing the fused map on `/<robot>/dscovox_node/scovox`.
 - **TF** `map_frame` → `base_frame` (the robot's body frame). It is the
   planner's only pose source. Each TF edge needs exactly one publisher: with
-  two, every pose the planner reads jumps between them. Check with
-  `ros2 run tf2_ros tf2_monitor <odometry frame> <body frame>`.
+  two, every pose the planner reads jumps between them. `tf2_monitor` and
+  `view_frames` cannot show this. List the nodes that publish TF with
+  `ros2 topic info -v /tf`, and check that only one of them is set to publish
+  each edge.
 - **nav2** (Jazzy or later) in the robot's namespace, reading the namespaced
   traversability topics. Start it with
   `ros2 launch explo_planner nav2_namespaced.launch.py namespace:=<robot>
@@ -37,12 +39,8 @@ that subscription never connects. The mapping side is in
 
 ## Setup (once)
 
-```bash
-cd /home/jetsondevkit/hmr_explo/ws
-source /opt/ros/jazzy/setup.bash
-colcon build --symlink-install --packages-up-to explo_planner \
-  --cmake-args -DCMAKE_BUILD_TYPE=Release
-```
+Build scovox, then explo_planner, as in the [user manual](user_manual.md) §4
+step 1.
 
 ## Run
 
@@ -53,14 +51,14 @@ planning map is off and goals are not checked for obstacles; the planner
 logs `use_planning_map is false on a wall-clock (hardware) run` at startup.
 
 ```bash
-source /home/jetsondevkit/hmr_explo/ws/install/setup.bash
+source /scovox/install/setup.bash && source /tmp/explo_ws/install/setup.bash
 CFG=$(ros2 pkg prefix explo_planner)/share/explo_planner/config
 
 ros2 run explo_planner explo_planner_node --ros-args \
   --params-file $CFG/shared_params.yaml \
   --params-file $CFG/exploration_real_robot.yaml \
   -p robot_name:=robot1 \
-  -p base_frame:=<body frame> \
+  -p base_frame:=base_link \
   -p map_frame:=map \
   -p dscovox_topic:=/robot1/dscovox_node/scovox \
   -p map_resolution:=0.20
@@ -87,16 +85,11 @@ For bag replay pass `use_sim_time:=true` (every launch file declares it).
 publisher the 10 Hz tick timer never fires and the planner does nothing; it
 logs `use_sim_time=true but no /clock received` after 10 s.
 
-**Two robots**, one planner per namespace, with the hardware overlay that
-carries each platform's frames and timeouts:
-
-```bash
-source /home/jetsondevkit/hmr_explo/ws/install/setup.bash
-CFG=$(ros2 pkg prefix explo_planner)/share/explo_planner/config
-
-ros2 launch explo_planner multi_robot_exploration.launch.py \
-  robots:=bunker,curt params_file:=$CFG/exploration_real_robot.yaml
-```
+**Two robots.** Start one planner on each robot's own computer, as in the
+[user manual](user_manual.md) §6 step 7. Do not use
+`multi_robot_exploration.launch.py` on the robots. It starts both planners on
+one computer, for simulation, and takes no site file: run on each robot, it
+gives every robot two planners.
 
 Both robots share the `map` frame. Every other frame name must differ
 between them (`scovox/docs/multi_robot_mapping.md` §1).
@@ -111,7 +104,8 @@ single-robot launches (`exploration_experiment.launch.py`, or
 | One robot, sim/defaults | `exploration_experiment.launch.py robot:=<name>` | `shared_params.yaml` |
 | One robot, hardware | same, plus `base_frame:=<frame> params_file:=$CFG/exploration_real_robot.yaml` | shared + the overlay's `/**` block (its per-robot blocks do not match an un-namespaced node) |
 | One robot, hardware, by hand | `ros2 run` as above, with both `--params-file`s | the same two files, named in that order |
-| Two robots, hardware | `multi_robot_exploration.launch.py robots:=bunker,curt params_file:=$CFG/exploration_real_robot.yaml` | shared + `/**` + the `/bunker/…` and `/curt/…` blocks |
+| Two robots, hardware | on each robot, `ros2 run … -r __ns:=/<robot>` ([user manual](user_manual.md) §6 step 7) | shared + the overlay + the robot's site file |
+| Two robots, simulation | `multi_robot_exploration.launch.py robots:=<a>,<b>` | `shared_params.yaml` |
 | Bag replay (map-test-2) | `ws/src/run_explo_experiment.sh` (hmr_explo) | `exploration_fused_bag.yaml` only (not shared) |
 | Bag replay (CURT Mini) | `ws/src/run_explo_curtmini.sh` (hmr_explo) | see the script header |
 
@@ -228,13 +222,13 @@ real-robot overlay plans on it:
 
 **Run it** on each robot, next to its mapper, merger and planner, in the
 robot's namespace. Pass the robot's cloud topic, body frame and LiDAR frame
-(`scovox/docs/multi_robot_mapping.md` §1); the defaults are not your
-robot's:
+(`scovox/docs/multi_robot_mapping.md` §1). The defaults are `bunker`'s;
+for `curt` use `/ouster/points`, `base_link_curt` and `os_lidar`:
 
 ```bash
-ros2 launch explo_planner traversability_map.launch.py namespace:=<robot> \
-  input_cloud_topic:=<cloud topic> base_frame:=<body frame> \
-  lidar_frame:=<LiDAR frame>
+ros2 launch explo_planner traversability_map.launch.py namespace:=bunker \
+  input_cloud_topic:=/hesai/points base_frame:=base_link \
+  lidar_frame:=hesai_lidar
 ```
 
 Each map lands on `/<robot>/occupancy_map_local`, which the overlay's
@@ -346,8 +340,9 @@ a code change:
 
 - **Feed 5 Hz.** It more than halves both nodes' CPU, with as good a map.
   Throttle at the driver if you can. Otherwise run `ros2 run topic_tools
-  throttle messages <cloud topic> 5.0 <cloud topic>_5hz` (~16 % of a core)
-  and pass `input_cloud_topic:=<cloud topic>_5hz`.
+  throttle messages <cloud topic> 7.0 <cloud topic>_5hz` (~16 % of a core)
+  and pass `input_cloud_topic:=<cloud topic>_5hz`. 7.0 gives 5 Hz from a 10 Hz
+  cloud; 5.0 can give as little as 3.3 Hz.
 - `sensor_range_limit:=12.0`: less work per scan (not measured).
 - `prediction_enable:=false`: filter 43 % / 51 %, map 23 % / 30 %, but twice
   as many cells read 100 and three times as many drives abort on goal cells

@@ -73,8 +73,9 @@
 # wheel/track odometry broadcast — turn it off there (AgileX exposes it as
 # pub_odom_tf / publish_odom_tf) and keep the 3D one, because a tracked robot
 # on terrain needs exactly the roll/pitch/z the planar publisher discards.
-# Verify before every run — one broadcaster on the edge, or do not start:
-#   ros2 run tf2_ros tf2_monitor odom base_link
+# Verify before every run — one broadcaster on the edge, or do not start.
+# tf2_monitor cannot show this in ROS 2; list the nodes that publish TF:
+#   ros2 topic info -v /tf
 # On a recording instead: scripts/measure_bag_motion.py <bag> base_link
 # WITHOUT --only-3d, then read its EDGES section.
 # The same fault reappears in sim for a different reason: bunker.xacro loads

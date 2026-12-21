@@ -424,3 +424,109 @@ TEST(MapCacheIngest, RotatedRoiClipsInItsOwnFrame) {
   EXPECT_EQ(map.voxelCount(), 1u);
   EXPECT_TRUE(map.getVoxel({0.05f, 0.75f, 0.5f}).observed);
 }
+
+// ==================================================================
+// Coverage over all heights
+// ==================================================================
+// The planner's z band rides with the robot. Coverage measured inside it kept
+// mapped ground further up the slope "unknown", so the run could not finish.
+
+namespace {
+
+// A ramp over the 10x10 test box: one ground voxel per column, rising 1 m per
+// column in x (z = 0.05 .. 9.05).
+scovox_msgs::msg::ScovoxMap rampMsg() {
+  scovox_msgs::msg::ScovoxMap msg;
+  msg.resolution = 0.1f;
+  for (int i = 0; i < kCols; ++i)
+    for (int j = 0; j < kCols; ++j) {
+      scovox_msgs::msg::ScovoxVoxel v;
+      v.position.x = center(i);
+      v.position.y = center(j);
+      v.position.z = 0.05f + static_cast<float>(i);
+      v.a_occ = 10.0f;
+      v.a_free = 1.0f;
+      msg.voxels.push_back(v);
+    }
+  return msg;
+}
+
+// The same 10x10 columns as kBoxMax, with the edge clear of the last voxel
+// centres (0.95): the ingest clip tests the position itself.
+const Roi2D kBoxRoi{0.0f, 0.99f, 0.0f, 0.99f};
+
+}  // namespace
+
+// Fully mapped ground reads fully covered wherever the robot stands on the
+// slope, while the grid the planner scores on stays inside the band.
+TEST(MapCacheColumnFraction, CoverageIgnoresTheZBand) {
+  const auto msg = rampMsg();
+  for (const float robot_z : {0.0f, 4.5f, 9.0f}) {
+    MapCache map(0.1);
+    ASSERT_TRUE(map.updateFromScovoxMap(msg, kBoxRoi, robot_z - 2.0f,
+                                        robot_z + 2.0f));
+    EXPECT_LT(map.voxelCount(), msg.voxels.size()) << "robot_z=" << robot_z;
+    EXPECT_NEAR(map.unknownColumnFraction(kBoxRoi), 0.0, 1e-9)
+        << "robot_z=" << robot_z;
+    EXPECT_EQ(map.columnCoverage(kBoxRoi).observed,
+              static_cast<int64_t>(kCols) * kCols);
+  }
+}
+
+// Ground that was never mapped still reads unknown: half the ramp missing is
+// half the box, at any robot height.
+TEST(MapCacheColumnFraction, UnmappedSlopeStaysUnknown) {
+  auto msg = rampMsg();
+  msg.voxels.resize(msg.voxels.size() / 2);  // the low-x half
+  for (const float robot_z : {0.0f, 9.0f}) {
+    MapCache map(0.1);
+    ASSERT_TRUE(map.updateFromScovoxMap(msg, kBoxRoi, robot_z - 2.0f,
+                                        robot_z + 2.0f));
+    EXPECT_NEAR(map.unknownColumnFraction(kBoxRoi), 0.5, 1e-9)
+        << "robot_z=" << robot_z;
+  }
+}
+
+// The same for a rotated ROI, which also still drops columns outside it.
+TEST(MapCacheColumnFraction, CoverageIgnoresTheZBandInARotatedRoi) {
+  const Roi2D roi{0.0f, 1.0f, 0.0f, 1.0f, static_cast<float>(M_PI / 4.0)};
+  scovox_msgs::msg::ScovoxMap msg;
+  msg.resolution = 0.1f;
+  auto add = [&msg](float x, float y, float z) {
+    scovox_msgs::msg::ScovoxVoxel v;
+    v.position.x = x;
+    v.position.y = y;
+    v.position.z = z;
+    v.a_occ = 10.0f;
+    v.a_free = 1.0f;
+    msg.voxels.push_back(v);
+  };
+  add(0.05f, 0.75f, 0.5f);   // inside the diamond, in the band
+  add(0.05f, 0.75f, 5.0f);   // same column, above the band: counted once
+  add(0.05f, 0.95f, 5.0f);   // inside, above the band only
+  add(0.05f, 0.55f, -5.0f);  // inside, below the band only
+  add(0.65f, 0.15f, 5.0f);   // inside its bbox, outside the diamond
+  MapCache map(0.1);
+  ASSERT_TRUE(map.updateFromScovoxMap(msg, roi, 0.0f, 1.0f));
+  EXPECT_EQ(map.voxelCount(), 1u);
+  EXPECT_EQ(map.columnCoverage(roi).observed, 3);
+}
+
+// Coverage follows the grid: a new map replaces the old columns, a rejected
+// message keeps them, and a voxel dropped for bad evidence is not a sighting.
+TEST(MapCacheColumnFraction, CoverageFollowsTheLastGoodMap) {
+  MapCache map(0.1);
+  ASSERT_TRUE(map.updateFromScovoxMap(rampMsg(), kBoxRoi, -1.0f, 1.0f));
+  ASSERT_EQ(map.columnCoverage(kBoxRoi).observed, 100);
+
+  auto bad = rampMsg();
+  bad.resolution = std::numeric_limits<float>::infinity();
+  EXPECT_FALSE(map.updateFromScovoxMap(bad, kBoxRoi, -1.0f, 1.0f));
+  EXPECT_EQ(map.columnCoverage(kBoxRoi).observed, 100);
+
+  auto next = rampMsg();
+  next.voxels.resize(2);
+  next.voxels[1].a_occ = std::numeric_limits<float>::quiet_NaN();
+  ASSERT_TRUE(map.updateFromScovoxMap(next, kBoxRoi, -1.0f, 1.0f));
+  EXPECT_EQ(map.columnCoverage(kBoxRoi).observed, 1);
+}

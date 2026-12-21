@@ -244,13 +244,12 @@
     #   planning_map — 2D unknown (-1) cells of the latched planning_map
     #                  (legacy). INACTIVE when no planning_map is published.
     #   scovox       — 2.5D column coverage of the fused 3D map: fraction of
-    #                  ROI-footprint x/y columns with NO observed voxel in the
-    #                  ingested z band. Works with no planning_map (the field
-    #                  config). NB: in flat mode the ingest band is the
-    #                  absolute [roi_min_z, roi_max_z] — on terrain outside
-    #                  it the map cache stays empty and coverage reads 100 %
-    #                  unknown (never done); set a per-area z band or
-    #                  terrain_relative_z there.
+    #                  ROI-footprint x/y columns with NO observed voxel at
+    #                  any height. Works with no planning_map (the field
+    #                  config). roi_min_z / roi_max_z do not limit it, so the
+    #                  reading does not depend on the robot's height. The
+    #                  share_roi_z_min/max bands of scovox_node / dscovox_node
+    #                  still do: what they drop never reaches this node.
     #   auto         — planning_map when one has been received, else scovox.
     # The two sources measure different quantities; re-calibrate
     # done_unknown_fraction when switching (calibrate scovox on an R0 bag

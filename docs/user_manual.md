@@ -65,8 +65,8 @@ teammate's map updates, and plans on its own fused copy.
 | 4 | `traversability_map.launch.py` + Nav2 | explo_planner, traversability_mapping, nav2 | The traversability map scores the ground; Nav2 reads it and drives to `/<r>/goal_pose`. Both run in the robot's namespace. What the planner needs from Nav2: [nav2_config.md](nav2_config.md). |
 | 5 | `explo_planner_node` | explo_planner | Goals, coordination, metrics. |
 
-Only the delta streams, `/exploration/intents` and the localiser poses cross
-the mesh. Raw LiDAR, IMU and RGB-D stay in each robot's bag.
+The delta streams, `/exploration/intents`, the localiser poses and TF (`/tf`,
+`/tf_static`) cross the mesh. Raw LiDAR, IMU and RGB-D stay in each robot's bag.
 
 ---
 
@@ -94,7 +94,7 @@ goal once the teammate has moved off or parked.
 |---|---|
 | **Right of way** | The alphabetically smaller `robot_name`, so **curt yields** to bunker. Both robots decide from the names alone, so exactly one stops. |
 | **Hold / resume** | Holds below 5 m, resumes beyond 6 m. |
-| **Parked peer** | A teammate still for 10 s counts as an obstacle and is not held for, unless it is within 1.5 m. Then the hold lasts until it moves, 120 s at most. |
+| **Parked peer** | A teammate still for 10 s counts as an obstacle and is not held for, unless it is within 1.5 m. Then the hold lasts until it moves. Every 120 s the goal is sent again for a moment, and the hold returns if the teammate is still there. |
 | **Peer pose source** | The 1 Hz intents plus `proximity_peer_pose_topics`, which must be set on hardware (§5). Intents alone lag by metres. |
 
 > Best-effort coordination, not a certified safety stop. It needs live peer
@@ -124,18 +124,25 @@ Rendezvous needs `rendezvous_expected_peers: 1`. `shared_params.yaml` ships
 
 ## 4. Before field day
 
-1. **Build the planner into the image, not `/tmp`.** explo_planner builds in
+1. **Build scovox first**, in its container, from the scovox checkout:
+   ```bash
+   docker compose up -d
+   docker exec scovox bash -c 'source /opt/ros/jazzy/setup.bash && cd /scovox \
+     && colcon build --packages-up-to scovox_mapping --cmake-args -DCMAKE_BUILD_TYPE=Release'
+   ```
+   **Then build the planner into the image, not `/tmp`.** explo_planner builds in
    an overlay workspace inside the `scovox` container. A build in
    `/tmp/explo_ws` is lost whenever `docker compose up` recreates the
-   container. Bake it into the image, or be ready to re-run:
+   container, and so is the `nav2_msgs` package it needs. Bake both into the
+   image, or be ready to re-run this from the root of the explo_planner
+   repository:
    ```bash
+   docker exec scovox bash -c 'apt-get update && apt-get install -y ros-jazzy-nav2-msgs'
    docker exec scovox bash -c 'rm -rf /tmp/explo_ws/src/explo_planner && mkdir -p /tmp/explo_ws/src'
    docker cp . scovox:/tmp/explo_ws/src/explo_planner   # always onto a fresh dir
    docker exec scovox bash -c 'source /opt/ros/jazzy/setup.bash && source /scovox/install/setup.bash \
      && cd /tmp/explo_ws && colcon build --packages-up-to explo_planner --cmake-args -DCMAKE_BUILD_TYPE=Release'
    ```
-   - The image lacks `nav2_msgs`, which the build needs:
-     `apt-get install -y ros-jazzy-nav2-msgs`.
    - Use `--packages-up-to`, not `--packages-select`, so
      `explo_planner_msgs` is built too.
    - Build Release. Debug runs 3–4× slower.
@@ -156,7 +163,8 @@ Rendezvous needs `rendezvous_expected_peers: 1`. `shared_params.yaml` ships
    robot's offset must be **< 50 ms**. This is a go/no-go gate: log the value
    on the run sheet.
 
-5. **Network.** Both robots on one subnet with the same `ROS_DOMAIN_ID`. The
+5. **Network.** Both robots on one subnet with the same `ROS_DOMAIN_ID`. Leave
+   it at 0: the `hmr_localisation` container is fixed to it. The
    compose files limit DDS discovery to loopback, so a `docker compose exec`
    that must reach the other robot needs
    `-e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
@@ -185,7 +193,9 @@ overlays. A later `--params-file` wins.
    `/**` block sets timeouts measured on these robots. It also turns the
    planning map on, so the planner waits in `WAIT_FOR_MAP` until
    `/<r>/occupancy_map_local` arrives.
-2. A per-robot site file: ROI box, peer pose topic, CSV name.
+2. A per-robot site file: ROI box, peer pose topic, CSV name, body frame.
+   (`doc/two_robot_exploration_setup.md` in hmr_explo splits it into `area.yaml`
+   and `planner_<r>.yaml`. Either way works.)
 
 How each overlay value was derived, and the keys to update before real runs:
 [real_robot_tuning.md](real_robot_tuning.md).
@@ -200,9 +210,22 @@ How each overlay value was derived, and the keys to update before real runs:
     # "<peer robot_name>:<peer's localiser pose topic>". The topic is a
     # geometry_msgs/PoseWithCovarianceStamped in the map frame; list them with
     # `ros2 topic list -t | grep PoseWithCovarianceStamped`. Intents alone are
-    # too coarse to brake on.
-    proximity_peer_pose_topics: ["bunker:<bunker's pose topic>"]
-    # ROI box for this site: roi_yaw_deg, roi_origin_x/y, roi_min/max_x/y
+    # too coarse to brake on. This is the name the two-robot setup gives it.
+    proximity_peer_pose_topics: ["bunker:/bunker/pcl_pose"]
+    # Coverage-done at the gt_map site: the ground-truth map has nothing in
+    # ~8 % of the shipped ROI, so 0.05 may never be reached. Check it on the
+    # first run (table below).
+    done_unknown_fraction: 0.10
+    # ROI box: the shipped values are the gt_map site's tree block. Set
+    # roi_yaw_deg, roi_origin_x/y, roi_min/max_x/y here for another site.
+
+# Keys that exploration_real_robot.yaml sets per robot (base_frame,
+# planning_map_topic, targets_topic, ...) change only under the robot's own
+# name. '/**' and '-p' on the command line are both applied before that block
+# and lose to it.
+/curt/explo_planner:
+  ros__parameters:
+    base_frame: "base_link_curt"   # curt's body frame in the July recordings
 ```
 
 ### Must differ between the two robots
@@ -212,9 +235,9 @@ How each overlay value was derived, and the keys to update before real runs:
 | `robot_name` | `bunker` | `curt` | Sets default topic names **and** right of way (§3.2). |
 | `output_csv` | `/scovox/bags/explo-output/<run>_bunker_{stamp}.csv` | `/scovox/bags/explo-output/<run>_curt_{stamp}.csv` | No per-run metrics. Outside a mounted folder the CSV goes when the container is removed. |
 | `targets_topic` | `/exploration/targets/bunker` | `/exploration/targets/curt` | Both robots take both target lists and double-book the queue. |
-| `proximity_peer_pose_topics` | `["curt:<curt's pose topic>"]` | `["bunker:<bunker's pose topic>"]` | Braking falls back to the 1 Hz intents; the planner warns at startup. |
+| `proximity_peer_pose_topics` | `["curt:/curt/pcl_pose"]` | `["bunker:/bunker/pcl_pose"]` | Braking falls back to the 1 Hz intents; the planner warns at startup. |
 | SCovox `integration_frame` | `bunker_map` | `curt_map` | The robots' maps overwrite each other. Each frame needs an identity static TF from `map`. |
-| Sensor topics, frames, localiser pose topic | set by your team (§6 step 2) | set by your team | A name on both robots is one topic or frame: each mapper gets both robots' scans, or poses jump between the robots. |
+| Sensor topics, frames, localiser pose topic | `/hesai/points`, `base_link`, `odom`, `/bunker/pcl_pose` (§6 step 2) | `/ouster/points`, `base_link_curt`, `odom_curt`, `/curt/pcl_pose` | A name on both robots is one topic or frame: each mapper gets both robots' scans, or poses jump between the robots. |
 
 ### Must be identical on both robots
 
@@ -231,12 +254,12 @@ How each overlay value was derived, and the keys to update before real runs:
 
 | Setting | Shipped | Check |
 |---------|---------|-------|
-| `base_frame` | the overlay's per-robot value | Pass the robot's body frame on the command line (§6 step 7). Wrong → no pose, and the planner never reaches PLAN. |
+| `base_frame` | the overlay's per-robot value | Set the robot's body frame in the site file, under `/<r>/explo_planner:` (above). `-p base_frame:=…` has no effect here. Wrong → no pose, and the planner never reaches PLAN. |
 | `goal_xy_tolerance` / `goal_yaw_tolerance` | `0.4` / `0.4` | Must be looser than Nav2's goal checker (default 0.25 / 0.25). Otherwise arrival is never registered and the planner blacklists the goal the robot is standing on. The node warns at startup. |
 | `goal_republish_sec` | `5.0` | Each re-send restarts the Nav2 goal and cuts its recoveries short, so lower values turn transient failures into aborts. `0` sends only on change, once Nav2 bring-up is reliable. |
 | ROI box | 100 × 25 m, yawed 25.75° (the gt_map site's tree block) | Set it to the area being worked. A box that misses the area starves the planner of goals. One much larger than the reachable area stops coverage-done firing, so the run ends on battery. The startup log prints the ROI's map-frame extent. |
 | Z-band | `roi_min/max_z` = `-5.5 … +4.0`, **robot-relative** | Moves with the robot. SCovox/DScovox `share_roi_z_min/max` are **absolute** and must cover everywhere the band can sit, or voxels near its edge read as unknown (starved candidates, phantom frontiers). At the gt_map site leave them off (`0` / `0`, as in §6): the ground in the ROI runs from about z −6 m to +8 m, and the −0.5 … 2.0 band in `scovox_robot_share.yaml` and `dscovox_params.yaml` drops everything below −0.5 m from the fused map, both robots' own voxels included. |
-| `done_unknown_fraction` | `0.05` × 3 steps | **Calibrate on the validation run**: set it above where the logged `source=scovox` fraction levels off. |
+| `done_unknown_fraction` | `0.05` × 3 steps | Less of the ROI than this must be unknown for the run to end. A spot counts as seen once the fused map has anything there, at any height; the Z-band above does not limit it. At the gt_map site start with `0.10` (site file above): the ground-truth map has nothing in ~8 % of the shipped ROI, most of it one patch at its uphill end. Not yet checked in the field: on the validation run, see where `unknown_fraction` in the CSV levels off, and set this about 0.02 above that. |
 | `candidate_min_goal_dist_m` | `4.0` | Stops the robot bouncing between two goals about 1 m apart. `0` = off; a negative value is treated as off. When it would leave no goal, the planner drops it for that pick but still skips goals near one reached recently (next row). Such a pick warns `Relaxing it for this pick`, ends its step line with `HOP RELAXED` and has `pick_fallback` = `hop-relaxed` in the CSV. If they are frequent, read the warning's counts: a high `blk=` or `minpos=` means the far goals have failed or a teammate claimed them, which lowering the hop does not fix. |
 | `visited_goal_radius_m` / `visited_goal_ttl_sec` | `6.0` / `120` | Skips goals within 6 m of one reached in the last 2 minutes, so two goals more than 4 m apart do not take turns. When that leaves no goal, the robot goes back to the area it left longest ago (warns `going back to the area left longest ago`, step line `REVISIT`, CSV `pick_fallback` = `revisit`). It makes most drives 6 m or longer: if nav2 is still failing long drives, set the radius to `0`. Not yet run in the field. |
 | `candidate_enable_polar` | `false` (frontier goals only) | Turn it on if, on the validation run, the robot runs out of goals near the ROI corners and oscillates. Adds 96 sample goals around the robot on rings at 2, 5 and 8 m; the default 4 m hop skips the 2 m ring. |
@@ -250,15 +273,17 @@ mapper** (the delta stream only publishes once something subscribes), planner
 last. Run each step on **both** robots, inside the containers, workspace
 sourced.
 
-**1. Localiser.** NDT against the shared GT map, plus the EKF. Wait for
+**1. Localiser.** NDT against the shared GT map, plus the EKF. Start it with
+`ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET` (§4 step 5), or the other robot's
+planner never gets this robot's pose. Wait for
 `Activating end` in the log. Check the pose is within **0.5 m** of the
 marked staging pose.
 
-**2. Set this robot's values.** Your team sets them from the running robot:
-the cloud topic, frames, deskew settings and `min_range` in the table in
-`scovox/docs/multi_robot_mapping.md` §1, and the localiser's pose topic (§5,
-`proximity_peer_pose_topics`). Write them in the run notes: steps 4, 5 and
-7 use them.
+**2. Check this robot's values** on the running robot: the cloud topic,
+frames, deskew settings and `min_range` in the table in
+`scovox/docs/multi_robot_mapping.md` §1, which has starting values for both
+robots, and the localiser's pose topic (§5, `proximity_peer_pose_topics`).
+Write them in the run notes: steps 4, 5 and 7 use them.
 
 **3. Map key frame, then the DScovox merger**, as in
 `multi_robot_mapping.md` §2–3: an identity static TF from `map` to
@@ -276,13 +301,16 @@ on: each robot's merger must log `(now 2 sources)`.
 **5. Traversability map, then Nav2.** The traversability map scores the
 ground from the LiDAR. Nav2 reads it, and the planner waits for it
 ([field_setup.md](field_setup.md), "Traversability map"). Use the cloud
-topic, body frame and LiDAR frame from step 2:
+topic, body frame and LiDAR frame from step 2. On `bunker`:
 
 ```bash
-ros2 launch explo_planner traversability_map.launch.py namespace:=<r> \
-  input_cloud_topic:=<cloud topic> base_frame:=<body frame> \
-  lidar_frame:=<LiDAR frame>
+ros2 launch explo_planner traversability_map.launch.py namespace:=bunker \
+  input_cloud_topic:=/hesai/points base_frame:=base_link \
+  lidar_frame:=hesai_lidar
 ```
+
+On `curt`: `namespace:=curt input_cloud_topic:=/ouster/points
+base_frame:=base_link_curt lidar_frame:=os_lidar`.
 
 Then Nav2, in the robot's namespace, from the robot's own nav2 params file
 unchanged. Use this in place of `nav2_bringup navigation_launch.py`:
@@ -303,16 +331,16 @@ topics. Its header lists what it changes. What the planner needs from Nav2:
 makes the overlay's `/bunker/explo_planner` block apply:
 ```bash
 CFG=/tmp/explo_ws/install/explo_planner/share/explo_planner/config
-# /field/field_bunker.yaml holds the site keys: ROI box, peer pose topic, CSV
+# field_bunker.yaml holds the site keys: ROI box, peer pose topic, CSV,
+# and bunker's body frame under /bunker/explo_planner (§5)
 ros2 run explo_planner explo_planner_node --ros-args -r __ns:=/bunker \
     --params-file $CFG/shared_params.yaml \
     --params-file $CFG/exploration_real_robot.yaml \
-    --params-file /field/field_bunker.yaml \
-    -p base_frame:=<body frame>
+    --params-file /scovox/bags/field/field_bunker.yaml
 ```
-Always pass `base_frame`, after the last `--params-file`. The overlay's
-per-robot block sets one that may not be your robot's, and a `/**:` key in
-the site file cannot override it.
+Check `base=` in the startup line. The overlay's per-robot block sets a body
+frame that may not be your robot's. Only the site file's
+`/bunker/explo_planner:` block changes it (§5); `-p base_frame:=…` does not.
 
 For a robot running **alone**, use the single-robot launch. Its node is the
 un-namespaced `/explo_planner`, so the per-robot blocks do not apply, and
@@ -322,7 +350,7 @@ overlay's `/**` block) and waits in WAIT_FOR_MAP until it arrives, so it
 does not see a traversability_mapping started with `namespace:=`:
 ```bash
 ros2 launch explo_planner exploration_experiment.launch.py \
-    robot:=bunker base_frame:=<body frame> \
+    robot:=bunker base_frame:=base_link \
     output_csv:=/scovox/bags/explo-output/RA-1_bunker_{stamp}.csv \
     params_file:=$CFG/exploration_real_robot.yaml
 ```
@@ -335,14 +363,14 @@ Do **not** launch the target scheduler at T0 (§7).
 ### Startup lines that confirm a correct launch
 
 ```
-EIG exploration planner ready: max_steps=200 frame=map base=<body frame>
+EIG exploration planner ready: max_steps=200 frame=map base=base_link
     planning_map=/bunker/occupancy_map_local goal=/bunker/goal_pose
 Subscribing to fused map (dscovox): /bunker/dscovox_node/scovox
 Terrain-relative z ON: map z-band [-5.5, +4.0] m about the robot, …
 Exploitation enabled: subscribing to tree targets on /exploration/targets/bunker
     (n_vantages=3, min_required=3, dwell=8.0s)
 Proximity stop enabled: hold < 5.0 m, resume > 6.0 m, cancel via '/bunker/navigate_to_pose' …
-Proximity stop: tracking peer 'curt' via <curt's pose topic>
+Proximity stop: tracking peer 'curt' via /curt/pcl_pose
 ```
 
 Any of these means a per-robot setting did not take:
@@ -363,16 +391,21 @@ Any of these means a per-robot setting did not take:
 |------|-----|--------|
 | **T0** | All checks green | Launch both planners. Both enter EXPLORE. |
 | **Coverage-done** | `Step N: ROI unknown fraction 0.043 < 0.050 (source=scovox, streak 3/3)`, then `Exploration finished; idling (done_action=idle)` | Director launches the target scheduler(s). |
-| **EXPLOIT** | `Target queued (1 pending) -> switching to EXPLOIT` | Robots ring each trunk: 3 vantages, 8 s dwell each. |
-| **Revert** | `Target queue empty -> reverting to EXPLORE` | Back to exploration, or idle at DONE. |
-| **End** | All targets closed and exploration DONE | Stop planners → robots home under RC → **stop recordings last** → `docker stop` the containers. |
+| **EXPLOIT** | `Target arrived while DONE-idle (1 pending) -> EXPLOIT.` If the targets come before coverage-done: `Target queued (1 pending) -> switching to EXPLOIT` | Robots ring each trunk: 3 vantages, 8 s dwell each. |
+| **Revert** | `Target queue empty -> reverting to EXPLORE` | If it had finished exploring, it drives to its start point and goes idle there (idle where it is with `rendezvous_finish_at_home: false`). If the targets came before coverage-done, it **starts exploring again**: go to End if you do not want that. |
+| **End** | All targets closed and exploration DONE | Stop planners → cancel the Nav2 goals (§9) → robots home under RC → **stop recordings last** → `docker stop` the containers. |
 
 Start the scheduler at the cue:
 
 ```bash
 ros2 run explo_planner target_scheduler_node --ros-args \
-    --params-file /field/targets_phase1_bunker.yaml
+    --params-file /scovox/bags/field/targets_bunker.yaml
 ```
+
+Write one target file per robot, with `use_sim_time: false` and `targets_topic`
+set to that robot's topic (§5). `doc/tree_inspection_experiment_setup.md` in
+hmr_explo has an example. Do not copy the shipped `targets.yaml`: it is for
+simulation, so on a robot it never releases a target.
 
 The scheduler starts its clock on its **first tick** and releases each target
 `target_release_sec` after that. To release everything at the cue, set every
@@ -394,7 +427,7 @@ planners running at DONE, so the release cannot race a shutdown.
 
 | Line | Reading |
 |------|---------|
-| `Step N: ROI unknown fraction …` | Exploration progress. Should fall, then level off. |
+| `Step N: ROI unknown fraction …` | Exploration is nearly done: printed only once the fraction is below `done_unknown_fraction`. Three in a row end it. Before that, follow `unknown_fraction` in the CSV, which should fall, then level off. |
 | `Step N: navigation failed [no-progress] … Blacklisted; K active …` | Occasional is normal. **Three on the same spot is a panic-stop trigger.** |
 | `Goal end [reached] step N explore (x, y): 41.0s of 120s budget, path 8.3 m, …; nav2 SUCCEEDED, 0 abort(s), 1 recovery(ies)` | One per goal, whatever the outcome. Mostly `[reached]` is healthy. Recoveries on most goals mean Nav2 is struggling with the ground. |
 | `navigation failed [nav2-aborted]` + `nav2 abort reason: error_code 204 GOAL_OUTSIDE_MAP` | Nav2 refused the goal twice; the planner picks another. Occasional is normal. On every other goal, Nav2's global costmap is too small for the goals (field_setup.md). |
@@ -409,7 +442,7 @@ planners running at DONE, so the release cannot race a shutdown.
 ### Topics
 
 ```bash
-ros2 topic hz /bunker/scovox_node/scovox_bin        # ~2 Hz with the share overlay
+ros2 topic hz /bunker/scovox_node/scovox_bin        # ~2 Hz while the robot moves
 ros2 topic hz /bunker/dscovox_node/pointcloud       # fused map flowing
 ros2 topic echo /bunker/proximity_hold_state --once # latched: hold/clear + reason
 ros2 topic echo /exploration/intents                # both robots' claims
@@ -462,6 +495,14 @@ Anyone calls **"PANIC STOP"** → Safety Officer e-stops both robots → Directo
 stops the planners, then the containers (`docker stop`, **never** `pkill`).
 **Recording is stopped last.**
 
+**Stopping the planner does not stop the robot.** Nav2 keeps its last goal and
+drives on, and may do so when an e-stop is released. After stopping the planners, cancel
+the goal on each robot before releasing its e-stop:
+
+```bash
+ros2 service call /<r>/navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal
+```
+
 Triggers, any one:
 
 1. **Geofence**: any robot more than 5 m outside the AO polygon.
@@ -500,8 +541,8 @@ stream: see the [SCovox user manual](../../scovox/docs/archive/user_manual.md)
 | One robot finishes and stops while the other explores | Normal with `rendezvous_finish_at_home: false` or `exploit_after_exploration` (it waits for its teammate). Otherwise `rendezvous_expected_peers` is 0: the planner was not launched with `-r __ns:=/<r>` (§6 step 7). |
 | Goal blacklisted at the robot's own position | Goal tolerances tighter than Nav2's goal checker (§5). |
 | Transient nav failures become hard aborts | `goal_republish_sec` too low (§5). |
-| Coverage-done never fires | The ROI box takes in unreachable ground. Shrink it to the area being worked, or set `done_unknown_fraction` above the measured floor (§5). |
-| Target activates, no vantage ever appears | All three failed the line-of-sight check. Check the target radius against the taped DBH, and that `vantage_start_angle_deg: 30` suits the row layout. A 0° start puts the first vantage straight down a plantation row and the other two in neighbouring canopy. |
+| Coverage-done never fires | The ROI box takes in ground no robot can see: shrink it to the area being worked. Or the mapper's or merger's `share_roi_z_min/max` drops part of a slope from the fused map (Z-band, §5). |
+| Target activates, no vantage ever appears | Read the counts in `no selectable vantage (valid=… noground=… roi=… map=… clear=… unreach=… los=… visited=… blk=… minpos=…)`: they say which check failed. For `los`, check the target radius against the taped DBH, and that `vantage_start_angle_deg: 30` suits the row layout. A 0° start puts the first vantage straight down a plantation row and the other two in neighbouring canopy. |
 | Trunk closes `PARTIAL` repeatedly | Vantages are reached and blacklisted without a dwell. Check the goal tolerances (§5) before the vantage geometry. |
 
 ---

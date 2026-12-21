@@ -205,7 +205,7 @@ values: [real_robot_tuning.md](real_robot_tuning.md).
 |---|---|---|---|
 | `done_unknown_fraction` | double | `0.05` | DONE once the ROI unknown fraction stays below this. `≤ 0` disables; then only `max_steps` ends the run. |
 | `done_min_consecutive_steps` | int | `3` | PLAN cycles in a row below the threshold. |
-| `done_coverage_source` | string | `scovox` (C++ `auto`) | `planning_map` (2D unknown cells), `scovox` (2.5D column coverage of the fused map) or `auto` (planning map if present). The two need different thresholds. |
+| `done_coverage_source` | string | `scovox` (C++ `auto`) | `planning_map` (2D unknown cells), `scovox` (2.5D column coverage of the fused map, at every height) or `auto` (planning map if present). The two need different thresholds. |
 | `done_action` | string | `idle` (C++ `shutdown`) | `shutdown` stops the node at DONE; `idle` keeps it up for late targets. |
 
 **Candidate generation & ROI**
@@ -570,7 +570,7 @@ Columns, in order:
 | `robot_x`, `robot_y`, `robot_z`, `robot_yaw`, `robot_in_roi` | Pose in `map_frame` (m, rad), and whether it is inside the ROI (`1` / `0`). `nan` / `-1` before the first pose. |
 | `goal_x`, `goal_y`, `goal_z`, `goal_yaw`, `goal_dist_m` | The current goal, and the robot's XY distance from it now. `nan` when no goal is in play: WAIT_FOR_MAP, PLAN, EXPLOIT_PLAN, RETURN_SYNC and DONE. |
 | `goal_trav_value` | Planning-map value at the goal now: `-1` unknown, `0`..`100`, `-2` no goal, no map or off the map. |
-| `area_mapped_m2`, `roi_area_m2` | ROI x/y columns with any observed voxel, and all ROI columns (m²). The lidar sees far, so this says what has been seen, not where the robot has been. On a `step` row the map is the one this step planned on, so it lags by one drive. |
+| `area_mapped_m2`, `roi_area_m2` | ROI x/y columns with any observed voxel, at any height, and all ROI columns (m²). Up to commit ad0a290 only voxels inside the robot-relative z band counted, so do not compare these values, or `unknown_fraction`, with CSVs from before. The lidar sees far, so this says what has been seen, not where the robot has been. On a `step` row the map is the one this step planned on, so it lags by one drive. |
 | `unknown_fraction`, `done_streak` | The value the coverage stop compares with `done_unknown_fraction` (`-1` = cannot measure), and how many measurements in a row have passed. |
 | `area_traversable_m2`, `area_obstacle_m2` | Planning-map cells in the ROI below / at `planning_map_obstacle_threshold` (m²). `-1` with no planning map. Unknown cells count in neither. |
 | `area_driven_m2` | 1 m cells the robot's centre has been in, anywhere (m²). |

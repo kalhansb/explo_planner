@@ -282,11 +282,12 @@ three consecutive measurements, each on a new step or a newly fused map.
 Requiring a streak stops a single measurement gap from ending a run early.
 
 Coverage is a **2.5D column statistic** over the fused 3D map: the fraction of
-ground-plane columns in the ROI with no observed voxel at any height within the
-band. Volumetric unknowns are deliberately ignored. Trunk interiors and canopy
-shadow are never observable and would put a permanent floor under a true 3D
-unknown fraction, so a run would never end. The column measure asks the
-operational question instead: *has the robot seen anything at all in this part
+ground-plane columns in the ROI with no observed voxel at any height. The
+robot-relative z band used for scoring does not apply to it: on a slope that
+would make mapped ground above or below the robot count as unknown. Volumetric
+unknowns are deliberately ignored. Trunk interiors and canopy shadow are never
+observable and would put a permanent floor under a true 3D unknown fraction, so
+a run would never end. The column measure asks the operational question instead: *has the robot seen anything at all in this part
 of the area?*
 
 The measure depends on the ROI. Columns inside it that no robot can reach never

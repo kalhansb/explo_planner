@@ -6,7 +6,9 @@
 #include "explo_planner/scoring.hpp"
 #include <bonxai/bonxai.hpp>
 #include <Eigen/Core>
+#include <cstdint>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 #include <scovox_msgs/msg/scovox_map.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -50,7 +52,8 @@ public:
 
   /// As above, but the XY clip is a (possibly rotated/offset) Roi2D and the z
   /// clip is the inclusive band [min_z, max_z]. The AABB overload is this with
-  /// an untransformed Roi2D.
+  /// an untransformed Roi2D. The z clip applies to the voxel grid only: the
+  /// coverage measure (columnCoverage) sees the ROI's voxels at every height.
   bool updateFromScovoxMap(const scovox_msgs::msg::ScovoxMap& msg,
                            const Roi2D& roi_xy, float min_z, float max_z);
 
@@ -106,15 +109,18 @@ public:
 
   /// Fraction of x/y columns inside [min_x, max_x] x [min_y, max_y] that
   /// contain NO observed voxel — a 2.5D "area coverage" measure over the
-  /// (already z-clipped) fused 3D map. A column counts as observed when any
-  /// grid cell (free OR occupied) projects into it, so trunk columns and
-  /// swept free space both count as covered; only never-seen ground-plane
-  /// cells raise the fraction. This deliberately ignores volumetric unknowns
+  /// fused 3D map at EVERY height, not just the ingested z band. The band can
+  /// ride with the robot (terrain_relative_z), and measured inside it mapped
+  /// ground further up or down a slope read as never seen, by an amount that
+  /// changed with the robot's height. A column counts as observed when any
+  /// voxel (free OR occupied) projects into it, so trunk columns and swept
+  /// free space both count as covered; only never-seen ground-plane cells
+  /// raise the fraction. This deliberately ignores volumetric unknowns
   /// (trunk interiors, canopy shadow are never observed and would put a
   /// permanent floor under a 3D unknown fraction), matching the semantics of
   /// the 2D planning_map unknown fraction used for coverage termination.
   /// Bounds are mapped to coord space with the same floor() convention as
-  /// voxel ingest. Returns a value in [0, 1]; an empty grid gives 1.0.
+  /// voxel ingest. Returns a value in [0, 1]; an empty map gives 1.0.
   /// Returns -1.0 on a degenerate box (max <= min) or non-finite bounds —
   /// the caller's "cannot measure" convention.
   double unknownColumnFraction(float min_x, float max_x,
@@ -140,6 +146,9 @@ public:
 private:
   double resolution_;
   std::unique_ptr<Grid> grid_;
+  /// Packed (x, y) coords of every column holding a voxel of the last ingested
+  /// map, recorded before the z clip. Rebuilt together with grid_.
+  std::unordered_set<uint64_t> observed_columns_;
 };
 
 } // namespace explo_planner

@@ -29,6 +29,23 @@ double checkedResolution(double resolution, const char* where) {
   return resolution;
 }
 
+// (x, y) column key: x zero-extended into the high 32 bits, y into the low 32.
+// Bijective for 32-bit coords, so distinct columns never collide. The shift
+// runs on uint64_t: left-shifting a negative signed value (any column west of
+// the origin, x < 0) is undefined behaviour in C++17.
+uint64_t packColumn(const MapCache::CoordT& c) {
+  return (static_cast<uint64_t>(static_cast<uint32_t>(c.x)) << 32) |
+         static_cast<uint32_t>(c.y);
+}
+
+int32_t columnX(uint64_t key) {
+  return static_cast<int32_t>(static_cast<uint32_t>(key >> 32));
+}
+
+int32_t columnY(uint64_t key) {
+  return static_cast<int32_t>(static_cast<uint32_t>(key));
+}
+
 }  // namespace
 
 MapCache::MapCache(double resolution)
@@ -65,6 +82,7 @@ bool MapCache::updateFromScovoxMap(const scovox_msgs::msg::ScovoxMap& msg,
   if (!(res > 0.0) || !std::isfinite(res)) return false;
   grid_ = std::make_unique<Grid>(res);
   resolution_ = res;
+  observed_columns_.clear();
 
   auto acc = grid_->createAccessor();
   for (const auto& vx : msg.voxels) {
@@ -76,8 +94,7 @@ bool MapCache::updateFromScovoxMap(const scovox_msgs::msg::ScovoxMap& msg,
       continue;
     // Clip to the ROI (inclusive). Against ±inf bounds (unbounded overload)
     // every finite position passes, so this is free in the full-map case.
-    if (z < min_z || z > max_z || !roi_xy.contains(x, y))
-      continue;
+    if (!roi_xy.contains(x, y)) continue;
     // Drop non-finite Beta parameters too. p_occ is derived from them, and a
     // NaN a_occ/a_free silently produced a NaN p_occ that propagated into the
     // per-voxel scorers and the aggregate metrics (mean_eig / mean_entropy)
@@ -87,6 +104,12 @@ bool MapCache::updateFromScovoxMap(const scovox_msgs::msg::ScovoxMap& msg,
     if (!std::isfinite(vx.a_occ) || !std::isfinite(vx.a_free) ||
         vx.a_occ < 0.0f || vx.a_free < 0.0f)
       continue;
+    // Coverage is measured over all heights, so record the column before the
+    // z clip (see unknownColumnFraction). Its coord is taken at z = 0: z is not
+    // bounded yet, and casting a huge one to int32 is UB.
+    observed_columns_.insert(packColumn(grid_->posToCoord(
+        static_cast<double>(x), static_cast<double>(y), 0.0)));
+    if (z < min_z || z > max_z) continue;
     UnifiedVoxel uv;
     uv.a_occ    = vx.a_occ;
     uv.a_free   = vx.a_free;
@@ -94,10 +117,9 @@ bool MapCache::updateFromScovoxMap(const scovox_msgs::msg::ScovoxMap& msg,
                       ? uv.a_occ / (uv.a_occ + uv.a_free)
                       : 0.5f;
     uv.observed = true;
-    auto coord = grid_->posToCoord(
-        static_cast<double>(vx.position.x),
-        static_cast<double>(vx.position.y),
-        static_cast<double>(vx.position.z));
+    const auto coord = grid_->posToCoord(
+        static_cast<double>(x), static_cast<double>(y),
+        static_cast<double>(z));
     acc.setValue(coord, uv);
   }
   return true;
@@ -107,6 +129,7 @@ void MapCache::updateFromLogOddsCloud(
     const sensor_msgs::msg::PointCloud2& msg, double resolution) {
   resolution_ = checkedResolution(resolution, "updateFromLogOddsCloud");
   grid_ = std::make_unique<Grid>(resolution_);
+  observed_columns_.clear();
 
   sensor_msgs::PointCloud2ConstIterator<float> ix(msg, "x");
   sensor_msgs::PointCloud2ConstIterator<float> iy(msg, "y");
@@ -142,6 +165,7 @@ void MapCache::updateFromLogOddsCloud(
         static_cast<double>(*ix),
         static_cast<double>(*iy),
         static_cast<double>(*iz));
+    observed_columns_.insert(packColumn(coord));
     acc.setValue(coord, uv);
   }
 }
@@ -330,21 +354,13 @@ MapCache::ColumnCoverage MapCache::columnCoverage(float min_x, float max_x,
   const int64_t total = nx * ny;
   if (total <= 0) return {};
 
-  // One walk over active cells, projecting each to its (x, y) column. The
-  // shift-or pack (x zero-extended into the high 32 bits, y into the low 32)
-  // is bijective for 32-bit coords, so distinct columns never collide. The
-  // shift runs on uint64_t: left-shifting a negative signed value (any column
-  // west of the origin, c.x < 0) is undefined behaviour in C++17.
-  std::unordered_set<uint64_t> observed;
-  grid_->forEachCell([&](const UnifiedVoxel&, const CoordT& c) {
-    if (c.x < c_min.x || c.x > c_max.x || c.y < c_min.y || c.y > c_max.y)
-      return;
-    observed.insert(
-        (static_cast<uint64_t>(static_cast<uint32_t>(c.x)) << 32) |
-        static_cast<uint32_t>(c.y));
-  });
-
-  return {static_cast<int64_t>(observed.size()), total};
+  int64_t observed = 0;
+  for (const uint64_t key : observed_columns_) {
+    const int32_t cx = columnX(key), cy = columnY(key);
+    if (cx >= c_min.x && cx <= c_max.x && cy >= c_min.y && cy <= c_max.y)
+      ++observed;
+  }
+  return {observed, total};
 }
 
 MapCache::ColumnCoverage MapCache::columnCoverage(const Roi2D& roi) const {
@@ -378,18 +394,14 @@ MapCache::ColumnCoverage MapCache::columnCoverage(const Roi2D& roi) const {
       if (inside(cx, cy)) ++total;
   if (total <= 0) return {};
 
-  // Same column packing as the box overload.
-  std::unordered_set<uint64_t> observed;
-  grid_->forEachCell([&](const UnifiedVoxel&, const CoordT& c) {
-    if (c.x < c_min.x || c.x > c_max.x || c.y < c_min.y || c.y > c_max.y ||
-        !inside(c.x, c.y))
-      return;
-    observed.insert(
-        (static_cast<uint64_t>(static_cast<uint32_t>(c.x)) << 32) |
-        static_cast<uint32_t>(c.y));
-  });
-
-  return {static_cast<int64_t>(observed.size()), total};
+  int64_t observed = 0;
+  for (const uint64_t key : observed_columns_) {
+    const int32_t cx = columnX(key), cy = columnY(key);
+    if (cx >= c_min.x && cx <= c_max.x && cy >= c_min.y && cy <= c_max.y &&
+        inside(cx, cy))
+      ++observed;
+  }
+  return {observed, total};
 }
 
 MapCache::MapStats MapCache::computeStats() const {

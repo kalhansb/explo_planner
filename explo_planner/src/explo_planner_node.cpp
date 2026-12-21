@@ -1236,7 +1236,7 @@ ExploPlannerNode::ExploPlannerNode()
   // without a planning_map), or "auto" (planning_map if present, else
   // scovox). NB the two sources measure different things — the 2D grid
   // counts nav-grid cells, the column measure counts ROI-footprint columns
-  // with >= 1 observed voxel in the z band — so re-calibrate
+  // with >= 1 observed voxel at any height — so re-calibrate
   // done_unknown_fraction when switching.
   done_coverage_source_ = dp("done_coverage_source", std::string("auto"));
   if (done_coverage_source_ != "auto" &&
@@ -3209,11 +3209,10 @@ double ExploPlannerNode::coverageUnknownFraction(const char** source) const {
     return unknownFractionInRoi();
   }
   // scovox source: 2.5D column coverage of the ROI footprint, measured on the
-  // fused 3D map already ingested (ROI + z-band clipped) into map_cache_ by
-  // loadLatestMap() this tick. NB in flat mode the ingest band is the absolute
-  // [roi_min_z, roi_max_z]: on terrain outside that band the cache stays empty
-  // and this reads 1.0 (never done) — set a per-area z band or
-  // terrain_relative_z when the ground leaves the default band.
+  // fused 3D map already ingested into map_cache_ by loadLatestMap() this
+  // tick. It counts voxels at every height, not just the ingest z band: the
+  // band rides with the robot, so on a slope mapped ground outside it read as
+  // unknown and kept the run from ever finishing.
   *source = "scovox";
   return map_cache_->unknownColumnFraction(roi_xy_);
 }
@@ -4507,7 +4506,8 @@ StepMetrics ExploPlannerNode::writeStepRow() {
   m.mean_entropy          = stats.mean_entropy;
   m.mean_variance         = stats.mean_variance;
 
-  // Area covered, on the same map_cache_ as the stats above.
+  // Area covered, on the same map as the stats above but at every height (the
+  // stats see only the z band).
   const auto columns = map_cache_->columnCoverage(roi_xy_);
   const double column_m2 = map_cache_->resolution() * map_cache_->resolution();
   m.area_mapped_m2 = static_cast<float>(columns.observed * column_m2);
